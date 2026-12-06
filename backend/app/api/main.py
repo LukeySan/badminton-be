@@ -7,6 +7,7 @@ from app.api.routes import (
     private,
     rallies,
     reels,
+    score,
     users,
     utils,
     videos,
@@ -22,6 +23,7 @@ api_router.include_router(videos.router)
 api_router.include_router(rallies.router)
 api_router.include_router(reels.router)
 api_router.include_router(exports.router)
+api_router.include_router(score.router)
 
 
 if settings.FASTAPI_ENV == "development":

@@ -14,6 +14,9 @@ dependencies = [
     "pillow>=11.0",
     "pyicu>=2.17",  # line breaks in text overlays; builds against ICU (see README)
     "scikit-learn==1.9.1",
+    # RTMO poses for automatic scoring (poses.py): CUDA builds where NVIDIA GPUs are
+    "onnxruntime>=1.23; sys_platform == 'darwin'",
+    "onnxruntime-gpu>=1.23; sys_platform != 'darwin'",
 ]
 
 [tool.uv]

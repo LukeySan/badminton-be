@@ -1,3 +1,4 @@
+import dataclasses
 import gzip
 import importlib
 import importlib.util
@@ -10,6 +11,7 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
+from sqlmodel import col, delete
 
 from app import crud, thumbnails, trajectory
 from app.api.deps import SessionDep
@@ -17,15 +19,20 @@ from app.core.config import settings
 from app.core.security import get_password_hash
 from app.models import (
     EXPORT_SIZES,
+    EndChange,
+    EvidenceJob,
     Export,
     ExportFailureReason,
     ExportPublic,
+    RallyEvidence,
+    Team,
     User,
     UserPublic,
     Video,
     VideoPublic,
     get_datetime_utc,
 )
+from app.scoring import scoreboard
 
 router = APIRouter(tags=["private"], prefix="/private")
 
@@ -188,6 +195,26 @@ def _reel_export_module() -> Any:
     return importlib.import_module("reel_export")
 
 
+def _resolved_snapshot(session: SessionDep, export: Export) -> dict[str, Any]:
+    steps = crud.scoreboard_steps(session=session, video_id=export.video_id)
+    return scoreboard.resolve_score_overlays(export.snapshot, steps)
+
+
+@router.get("/exports/{id}/scoreboard")
+def read_export_scoreboard(id: uuid.UUID, session: SessionDep) -> list[dict[str, Any]]:
+    """
+    Test fixture: the export's scoreboard pieces with the numbers the worker would
+    draw now ({start, end, x, y, size, board} in output seconds; see
+    app/scoring/scoreboard.py), so a test can compare them with the app's preview.
+    """
+    export = _private_export(session, id)
+    return [
+        o
+        for o in _resolved_snapshot(session, export)["overlays"]
+        if o.get("type") == "scoreboard"
+    ]
+
+
 @router.post("/exports/{id}/render", response_model=ExportPublic)
 def render_export_now(id: uuid.UUID, session: SessionDep) -> Any:
     """
@@ -206,10 +233,14 @@ def render_export_now(id: uuid.UUID, session: SessionDep) -> Any:
     session.add(export)
     session.commit()
     width, height = EXPORT_SIZES[(export.format, export.quality)]
-    relative = f"{video.id}/exports/{export.id}.mp4"
+    # Its own file name: a worker that took this export first (e.g. after a retry
+    # queued it) renders to {export.id}.mp4(.part) and, losing the claim, deletes its
+    # partial file; sharing the name, it deleted this one too (a 500 in the e2e tests)
+    relative = f"{video.id}/exports/{export.id}-{claim_id.hex[:8]}.mp4"
     result = _reel_export_module().render_export(
         str(settings.STORAGE_DIR / video.storage_path),
-        export.snapshot,
+        # Score overlays get their numbers as the worker gives them (run_worker)
+        _resolved_snapshot(session, export),
         width,
         height,
         str(settings.STORAGE_DIR / relative),
@@ -225,3 +256,95 @@ def render_export_now(id: uuid.UUID, session: SessionDep) -> Any:
     )
     session.refresh(export)
     return crud.export_public(export)
+
+
+# --- Scoring (tests get a scored match without the pose model) ---------------------
+
+BACKEND_DIR = Path(__file__).resolve().parents[3]
+
+
+class PrivateScoreMatch(BaseModel):
+    winners: list[Team | None] = Field(
+        description="Each rally's winner in order (null: not a point)"
+    )
+    hidden: list[int] = Field(
+        default=[],
+        description="Indexes of points that were played but get no chapter (a missed "
+        "point: a 30 s gap with two serve set-ups before the next rally)",
+    )
+    blind: list[int] = Field(
+        default=[],
+        description="Rally numbers (1..) whose serve wasn't seen: the point before "
+        "them becomes unsure",
+    )
+    short: list[int] = Field(
+        default=[],
+        description="Rally numbers (1..) cut to 1 s with no serve set-up: a 'real "
+        "rally?' question",
+    )
+    stays: list[EndChange] = Field(
+        default=[],
+        description="End changes where the players didn't switch (they do by the "
+        "rules otherwise): a 'did they switch ends?' question",
+    )
+
+
+def _score_builder() -> Any:
+    """tests/scoring/builder.py, loaded by path (dev-only fixture)."""
+    source = BACKEND_DIR / "tests" / "scoring" / "builder.py"
+    spec = importlib.util.spec_from_file_location("score_builder", source)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@router.post("/videos/{id}/score-match", response_model=VideoPublic)
+def set_score_match(id: uuid.UUID, body: PrivateScoreMatch, session: SessionDep) -> Any:
+    """
+    Test fixture: finish a video as the worker would with the rallies of a doubles
+    match with these winners (one every 20 s from 10 s, 8 s long: the backend's
+    scoring test builder), and the serve evidence a perfect read would give, as the
+    evidence job would store it. No evidence job is left queued, so the score is
+    decoded from this evidence only. The video's match settings (doubles, scoring,
+    names, first rally) are the caller's: upload form fields or PATCH.
+    """
+    builder = _score_builder()
+    spec, evidence = builder.build(body.winners, hidden=body.hidden, stays=body.stays)
+    for number in body.short:
+        r = spec[number - 1]
+        spec[number - 1] = dataclasses.replace(r, end=r.start + 1.0)
+        evidence[r.id] = dataclasses.replace(
+            evidence[r.id], end=r.start + 1.0, setup_windows=0
+        )
+        if r.id + 1 in evidence:
+            evidence[r.id + 1] = dataclasses.replace(
+                evidence[r.id + 1], prev_end=r.start + 1.0
+            )
+    for number in body.blind:
+        rally_id = spec[number - 1].id
+        evidence[rally_id] = dataclasses.replace(
+            evidence[rally_id], p_near_serves=None, p_far_court_right=None
+        )
+    set_analysis(id, PrivateAnalysis(rallies=[(r.start, r.end) for r in spec]), session)
+    video = session.get(Video, id)
+    assert video is not None
+    rallies = crud._ordered_rallies(session, id)
+    for rally, built in zip(rallies, spec, strict=True):
+        e = evidence[built.id]
+        assert rally.id is not None
+        session.add(
+            RallyEvidence(
+                rally_id=rally.id, video_id=id, version="test-fixture", start=e.start,
+                end=e.end, prev_end=e.prev_end, p_near_serves=e.p_near_serves,
+                p_far_court_right=e.p_far_court_right,
+                setup_windows=e.setup_windows, gap_setups=e.gap_setups,
+                q_near_landing=e.q_near_landing, landing="clear",
+            )
+        )  # fmt: skip
+    # The evidence is in: no job to read it (a running worker would replace it)
+    session.exec(delete(EvidenceJob).where(col(EvidenceJob.video_id) == id))
+    crud.redecode_score(session=session, video=video)
+    session.commit()
+    session.refresh(video)
+    return crud.get_video_public(session=session, video=video)

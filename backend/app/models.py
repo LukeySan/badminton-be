@@ -1,10 +1,11 @@
+import itertools
 import re
 import unicodedata
 import uuid
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Annotated, Any, Literal, Self, Union
+from typing import Annotated, Any, Literal, Self
 
 from pydantic import (
     AwareDatetime,
@@ -134,6 +135,54 @@ def detector_release(version: str) -> tuple[int, ...] | None:
     return tuple(int(part) for part in match.group(1).split(".")) if match else None
 
 
+MatchType = Literal["singles", "doubles", "unknown"]
+FirstServer = Literal["near", "far", "unknown"]
+Team = Literal["near", "far"]  # a team, named by its side when the match starts
+# Where the players may change ends: after game 1, after game 2, at 11 in game 3
+EndChange = Literal["after_game_1", "after_game_2", "game_3_at_11"]
+# "Do you switch ends between games?" (and at 11 in game 3)
+SwitchEnds = Literal["yes", "no", "unsure"]
+MAX_GAMES = 3
+
+
+def is_final_score(winner: int, loser: int) -> bool:
+    """A score a game can end on: 21 with a 2-point lead, beyond 21 exactly 2 points
+    ahead, or 30-29."""
+    return (
+        (winner == 21 and loser <= 19)
+        or (22 <= winner <= 30 and loser == winner - 2)
+        or (winner, loser) == (30, 29)
+    )
+
+
+class GameFinalScore(SQLModel):
+    """How a game ended, by team (near / far: the sides at the match's start), or
+    that it didn't finish (the video's last game only)."""
+
+    finished: bool = True
+    near: int | None = Field(default=None, ge=0, le=30)
+    far: int | None = Field(default=None, ge=0, le=30)
+
+    @model_validator(mode="after")
+    def check_score(self) -> Self:
+        if not self.finished:
+            if self.near is not None or self.far is not None:
+                raise ValueError("a game that didn't finish has no final score")
+            return self
+        if self.near is None or self.far is None:
+            raise ValueError("give both teams' points (or finished: false)")
+        if not is_final_score(max(self.near, self.far), min(self.near, self.far)):
+            raise ValueError(
+                f"{self.near}-{self.far} isn't a final score (21 with a 2-point lead, "
+                "2 ahead from 22, or 30-29)"
+            )
+        return self
+
+
+ScoreStatus = Literal["off", "needs_bounds", "needs_check", "ready"]
+TEAM_NAME_MAX_LENGTH = 60
+
+
 class CourtUpdate(SQLModel):
     corners: list[Point] = Field(
         min_length=4,
@@ -190,6 +239,41 @@ class Video(SQLModel, table=True):
     # Which detector made the current rallies ("v1", "v1.1-2026-11", ...); set by
     # the worker with them. Null until the video has been processed.
     detector_version: str | None = Field(default=None, max_length=30)
+    # The match on the video and automatic scoring (see "Automatic scoring" below).
+    # near/far name the TEAMS by the side they stand on when the match starts.
+    match_type: str = Field(
+        default="unknown", max_length=10, sa_column_kwargs={"server_default": "unknown"}
+    )  # MatchType
+    near_name: str | None = Field(default=None, max_length=TEAM_NAME_MAX_LENGTH)
+    far_name: str | None = Field(default=None, max_length=TEAM_NAME_MAX_LENGTH)
+    first_server: str = Field(
+        default="unknown", max_length=10, sa_column_kwargs={"server_default": "unknown"}
+    )  # FirstServer
+    track_score: bool = Field(
+        default=False, sa_column_kwargs={"server_default": "false"}
+    )
+    # First and last rally of the match (warm-up before, practice after don't count).
+    # No foreign keys: corrections move them (crud.move_match_bounds); a dangling id
+    # reads as "not set".
+    match_start_rally_id: int | None = None
+    match_end_rally_id: int | None = None
+    score_status: str = Field(
+        default="off", max_length=20, sa_column_kwargs={"server_default": "off"}
+    )  # ScoreStatus, kept up to date by crud.redecode_score
+    # The user's answers to "did the players switch ends?": {EndChange: bool}
+    switched_ends: dict[str, bool] | None = Field(
+        default=None, sa_column=Column(JSONB(none_as_null=True))
+    )
+    # Match facts from the user (decoder constraints): "do you switch ends between
+    # games?", how many games the video has, each game's final score (GameFinalScore
+    # dicts, null = not remembered)
+    players_switch_ends: str = Field(
+        default="unsure", max_length=10, sa_column_kwargs={"server_default": "unsure"}
+    )  # SwitchEnds
+    games_played: int | None = None
+    final_scores: list[dict[str, Any] | None] | None = Field(
+        default=None, sa_column=Column(JSONB(none_as_null=True))
+    )
     # Worker bookkeeping (not in the API). claim_id is new on every claim; a worker
     # only writes to the video while claim_id is still its own, so a worker that was
     # wrongly declared dead can't overwrite the results of the one that took over.
@@ -232,6 +316,33 @@ class VideoPublic(SQLModel):
     detector_version: str | None = Field(
         description="Detector that made the rallies, e.g. 'v1' or 'v1.1-2026-11' "
         "(null until processed). Re-analyzing uses the current detector."
+    )
+    match_type: MatchType = Field(description="Scoring is only available for doubles")
+    near_name: str | None = Field(
+        description="The team on the near side (closest to the camera) when the match "
+        "starts; it keeps this name after changing ends"
+    )
+    far_name: str | None = Field(description="The team on the far side at the start")
+    first_server: FirstServer = Field(
+        description="Which team served first (named by its side at the start)"
+    )
+    track_score: bool = Field(description="Work out who won each point")
+    match_start_rally_id: int | None = Field(
+        description="First rally of the match (null: not confirmed yet)"
+    )
+    match_end_rally_id: int | None = Field(description="Last rally of the match")
+    score_status: ScoreStatus = Field(
+        description="off (not tracking) | needs_bounds (confirm the match's first and "
+        "last rally) | needs_check (questions to answer: GET /score/questions) | ready"
+    )
+    players_switch_ends: SwitchEnds = Field(
+        description='"Do you switch ends between games?" yes: every end change is a '
+        "switch, no: none is, unsure: worked out from the serves"
+    )
+    games_played: int | None = Field(description="Games in the video (null: not sure)")
+    final_scores: list[GameFinalScore | None] | None = Field(
+        description="Per game (1, 2, 3): its final score by team, finished false for "
+        "a last game that didn't finish, null if not remembered"
     )
     created_at: datetime
     updated_at: datetime
@@ -290,6 +401,12 @@ class Rally(SQLModel, table=True):
     # Shown as a "maybe" the user confirms or deletes (detector was unsure). Cleared
     # when the user confirms, edits, splits or merges it.
     is_maybe: bool = Field(default=False, sa_column_kwargs={"server_default": "false"})
+    # Scoring answers from the user (null: the decoder decides). counts_for_score:
+    # a point (True) or not (False: warm-up, let...); the chapter stays either way.
+    # score_winner: the team that won it ("near" | "far", named by their side at the
+    # match's start): the "who won the last point?" answer or a flipped point.
+    counts_for_score: bool | None = None
+    score_winner: str | None = Field(default=None, max_length=4)
     created_at: datetime = Field(
         default_factory=get_datetime_utc,
         sa_type=DateTime(timezone=True),
@@ -403,11 +520,394 @@ class RallyChange(SQLModel):
 
 
 # ---------------------------------------------------------------------------
+# Automatic scoring (doubles)
+# ---------------------------------------------------------------------------
+# The worker reads each rally's serve from the players' positions (RTMO poses in the
+# 3 s before it starts) plus the landing, and stores it as RallyEvidence; the decoder
+# (app/scoring/) turns that into who won each point with badminton's rules, on the
+# CPU, every time something changes. Research: EXPERIMENTS.md experiments 9 and 10.
+
+
+class VideoUpdate(SQLModel):
+    """PATCH /videos/{id}: only the fields sent change. Score tracking needs doubles."""
+
+    match_type: MatchType | None = None
+    near_name: str | None = Field(default=None, max_length=TEAM_NAME_MAX_LENGTH)
+    far_name: str | None = Field(default=None, max_length=TEAM_NAME_MAX_LENGTH)
+    first_server: FirstServer | None = None
+    track_score: bool | None = None
+    match_start_rally_id: int | None = Field(
+        default=None, description="First rally of the match; null clears it"
+    )
+    match_end_rally_id: int | None = Field(
+        default=None, description="Last rally of the match; null clears it"
+    )
+    players_switch_ends: SwitchEnds | None = None
+    games_played: int | None = Field(
+        default=None, ge=1, le=MAX_GAMES, description="null: not sure"
+    )
+    final_scores: list[GameFinalScore | None] | None = Field(
+        default=None,
+        max_length=MAX_GAMES,
+        description="Game 1, 2, 3 in order; null items: not remembered; only the last "
+        "may be finished: false",
+    )
+
+    @field_validator("final_scores")
+    @classmethod
+    def check_unfinished_last(
+        cls, scores: list[GameFinalScore | None] | None
+    ) -> list[GameFinalScore | None] | None:
+        if scores:
+            for item in scores[:-1]:
+                if item is not None and not item.finished:
+                    raise ValueError("only the last game can be one that didn't finish")
+        return scores
+
+
+class RallyEvidence(SQLModel, table=True):
+    """What the worker measured for one rally (worker/score_evidence.py), so decoding
+    never needs the GPU again. Computed for the rally's times then (start, end, and the
+    end of the rally before it); when those change, the parts that depend on them are
+    out of date and a small evidence job recomputes them."""
+
+    __tablename__ = "rally_evidence"
+    rally_id: int = Field(primary_key=True, foreign_key="rally.id", ondelete="CASCADE")
+    video_id: uuid.UUID = Field(
+        foreign_key="video.id", nullable=False, ondelete="CASCADE", index=True
+    )
+    version: str = Field(max_length=30)  # score_evidence.VERSION
+    start: float  # the rally's start, end, and the previous rally's end, when computed
+    end: float
+    prev_end: float | None = None
+    p_near_serves: float | None = None  # null: the near players weren't seen
+    p_far_court_right: float | None = None  # far server's court, camera's view
+    setup_windows: int | None = None  # 0-3 windows before the start: players set
+    gap_setups: int | None = None  # serve set-ups seen in the gap before it
+    q_near_landing: float | None = None  # P(near side won) from the landing (raw)
+    landing: str | None = Field(default=None, max_length=10)  # clear|unclear|none
+    near_front: dict[str, Any] | None = Field(
+        default=None, sa_column=Column(JSONB(none_as_null=True))
+    )  # the near front player before the serve: {xs, ssl, move} in meters
+    created_at: datetime = Field(
+        default_factory=get_datetime_utc, sa_type=DateTime(timezone=True)
+    )
+
+
+class ScoreGap(SQLModel, table=True):
+    """The user's answer to "did we miss a point here?" for one gap between rallies:
+    missed_point true = a score-only point there (no chapter), with its winner if
+    known; false = no point in this gap. Anchored by time (t = the gap's middle when
+    answered): it applies to whichever gap contains t, and to none if a rally now
+    covers t (e.g. the user added the missed rally as a chapter)."""
+
+    __tablename__ = "score_gap"
+    id: int | None = Field(default=None, primary_key=True)
+    video_id: uuid.UUID = Field(
+        foreign_key="video.id", nullable=False, ondelete="CASCADE", index=True
+    )
+    t: float
+    gap_start: float
+    gap_end: float
+    missed_point: bool
+    winner: str | None = Field(default=None, max_length=4)  # Team
+    created_at: datetime = Field(
+        default_factory=get_datetime_utc, sa_type=DateTime(timezone=True)
+    )
+
+
+ScoreAnswerKind = Literal[
+    "real_rally",
+    "missed_point",
+    "last_point",
+    "switched_ends",
+    "final_scores",
+    "winner",
+]
+
+
+class ScoreAnswer(SQLModel, table=True):
+    """Log of every scoring answer and flipped point, kept as training labels (like
+    Correction): what the user said next to what the decoder thought. No foreign key
+    to rally: the rows outlive the rallies."""
+
+    __tablename__ = "score_answer"
+    id: int | None = Field(default=None, primary_key=True)
+    video_id: uuid.UUID = Field(
+        foreign_key="video.id", nullable=False, ondelete="CASCADE", index=True
+    )
+    user_id: uuid.UUID | None = Field(
+        default=None, foreign_key="user.id", ondelete="SET NULL"
+    )
+    kind: str = Field(max_length=20)  # ScoreAnswerKind
+    rally_id: int | None = None
+    rally_start: float | None = None
+    rally_end: float | None = None
+    gap_start: float | None = None  # missed_point: the gap asked about
+    gap_end: float | None = None
+    answer: str = Field(
+        max_length=20
+    )  # real | not_a_point | yes | no | near | far | none
+    winner: str | None = Field(default=None, max_length=4)  # missed point's, if given
+    decoder: dict[str, Any] | None = Field(
+        default=None, sa_column=Column(JSONB(none_as_null=True))
+    )  # the decoder's view before the answer (probabilities, decoded winner, reason)
+    created_at: datetime = Field(
+        default_factory=get_datetime_utc, sa_type=DateTime(timezone=True)
+    )
+
+
+class ScoreResult(SQLModel, table=True):
+    """The latest decoding of a video's score: ScorePublic's rallies / missed points /
+    games, and the open questions. Rewritten by crud.redecode_score."""
+
+    __tablename__ = "score_result"
+    video_id: uuid.UUID = Field(
+        primary_key=True, foreign_key="video.id", ondelete="CASCADE"
+    )
+    data: dict[str, Any] = Field(sa_column=Column(JSONB, nullable=False))
+    questions: list[dict[str, Any]] = Field(sa_column=Column(JSONB, nullable=False))
+    updated_at: datetime = Field(
+        default_factory=get_datetime_utc, sa_type=DateTime(timezone=True)
+    )
+
+
+class EvidenceJob(SQLModel, table=True):
+    """A worker job: compute RallyEvidence for the video's rallies that lack it (or
+    whose times changed). Same job columns as Video and Export (crud's generic job
+    functions). At most one queued job per video; one may be processing meanwhile."""
+
+    __tablename__ = "evidence_job"
+    __table_args__ = (
+        Index(
+            "uq_evidence_job_video_id_queued",
+            "video_id",
+            unique=True,
+            postgresql_where=text("status = 'queued'"),
+        ),
+    )
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    video_id: uuid.UUID = Field(
+        foreign_key="video.id", nullable=False, ondelete="CASCADE", index=True
+    )
+    status: str = Field(default="queued", max_length=20, index=True)
+    progress: float = 0.0
+    failure_reason: str | None = Field(default=None, max_length=255)
+    error: str | None = Field(default=None, sa_type=Text)
+    claim_id: uuid.UUID | None = None
+    claimed_by: str | None = Field(default=None, max_length=255)
+    attempts: int = Field(default=0, sa_column_kwargs={"server_default": "0"})
+    created_at: datetime = Field(
+        default_factory=get_datetime_utc, sa_type=DateTime(timezone=True)
+    )
+    updated_at: datetime = Field(
+        default_factory=get_datetime_utc, sa_type=DateTime(timezone=True)
+    )
+
+
+class EvidenceFailureReason(StrEnum):
+    POSE_MODEL_MISSING = "The pose model isn't installed on the worker"
+    VIDEO_UNREADABLE = "Couldn't read this video"
+    KEPT_STOPPING = "Processing kept stopping on this video"
+    UNKNOWN = "Something went wrong while reading the serves"
+
+
+# --- Score API models ---------------------------------------------------------
+
+Side = Literal["near", "far"]  # where someone stands at that moment
+
+
+class ScoreState(SQLModel):
+    """The score right after a rally (or missed point)."""
+
+    game: int = Field(description="Game it was played in (1-3)")
+    near: int = Field(description="Points of the near team (near_name) in that game")
+    far: int = Field(description="Points of the far team (far_name)")
+    games_near: int = Field(description="Games won by the near team, after it")
+    games_far: int
+    server: Team | None = Field(description="Serves next; null once the match is over")
+    game_end: bool = Field(description="This point won the game")
+    match_end: bool = Field(description="This point won the match")
+
+
+class ScoreRally(SQLModel):
+    rally_id: int
+    number: int = Field(description="The rally's number in the video (1, 2, ...)")
+    start: float
+    end: float
+    counts: bool = Field(description="A point (false: let, warm-up, not a rally)")
+    winner: Team | None = Field(description="Team that won it; null if not a point")
+    winner_side: Side | None = Field(
+        description="Where the winner stood during this rally (teams change ends)"
+    )
+    confidence: float = Field(description="Decoder's probability of this outcome")
+    unsure: bool = Field(
+        description="Below SCORE_UNSURE_BELOW: show it as one to check (flip it if wrong)"
+    )
+    decided_by: Literal["decoder", "user"] = Field(
+        description="user: the user said who won it or whether it counts"
+    )
+    score: ScoreState = Field(description="Score after this rally")
+
+
+class ScoreMissedPoint(SQLModel):
+    """A point with no chapter: the detector missed the rally, but the serves (or the
+    user) say it was played, in the gap before rally before_rally_id."""
+
+    before_rally_id: int
+    after_rally_id: int | None = Field(description="Rally before the gap")
+    winner: Team | None = Field(description="Null: unknown (it still counts)")
+    winner_side: Side | None
+    confirmed: bool = Field(description="The user said there was a point here")
+    score: ScoreState = Field(description="Score after this point")
+
+
+class ScoreEndChange(SQLModel):
+    """Did the players change ends here? The rules say yes; casual players often
+    don't, so the decoder chooses from the serves after it."""
+
+    change: EndChange = Field(
+        description="after_game_1 | after_game_2 | game_3_at_11 (in game 3 at 11)"
+    )
+    at_rally_id: int = Field(description="The first rally played after it")
+    switched: bool
+    confidence: float = Field(description="Decoder's probability of this choice")
+    decided_by: Literal["decoder", "user", "setting"] = Field(
+        description="user: the quick check's answer for this change; setting: the "
+        "match's players_switch_ends"
+    )
+
+
+class ScoreGame(SQLModel):
+    game: int
+    near: int
+    far: int
+    finished: bool
+    winner: Team | None
+
+
+class ScorePublic(SQLModel):
+    status: ScoreStatus
+    near_name: str | None
+    far_name: str | None
+    first_server: Team | None = Field(description="Decoded first server")
+    rallies: list[ScoreRally] = Field(description="The match's rallies, in time order")
+    missed_points: list[ScoreMissedPoint]
+    games: list[ScoreGame]
+    end_changes: list[ScoreEndChange] = Field(
+        description="Where the players changed ends (or didn't), in time order"
+    )
+    facts: Literal["none", "used", "ignored"] = Field(
+        description="The match facts (games_played, final_scores): used as "
+        "constraints, or ignored because no score fits them (a final_scores question "
+        "asks the user to check them)"
+    )
+    questions: int = Field(description="Questions still open (GET /score/questions)")
+    evidence: Literal["ready", "pending", "failed"] = Field(
+        description="pending: serves are still being read for some rallies (the score "
+        "updates by itself when done); failed: reading them failed"
+    )
+    evidence_missing: int = Field(
+        description="In-match rallies whose serve hasn't been read (yet)"
+    )
+
+
+ScoreQuestionKind = Literal[
+    "real_rally", "missed_point", "last_point", "switched_ends", "final_scores"
+]
+
+
+class ScoreQuestion(SQLModel):
+    id: str = Field(description="Stable while the question is open, e.g. real_rally:12")
+    kind: ScoreQuestionKind
+    rally_id: int = Field(
+        description="The rally asked about; for missed_point the rally after the gap"
+    )
+    rally_number: int
+    previous_rally_id: int | None = Field(
+        default=None, description="missed_point: the rally before the gap"
+    )
+    loop_start: float = Field(description="Seconds: play this stretch in a loop")
+    loop_end: float
+    reason: str = Field(description='Why we ask, e.g. "Only 1.2 seconds long"')
+    probability: float | None = Field(
+        default=None,
+        description="real_rally: P(not a point); missed_point: P(a missed point); "
+        "switched_ends: P(they switched)",
+    )
+    team_sides: dict[Team, Side] = Field(
+        description="Where each team stands during the rally asked about"
+    )
+    change: EndChange | None = Field(
+        default=None,
+        description='switched_ends: which one ("Did the players switch ends after '
+        'game 1?"); rally_id is the first rally played after it',
+    )
+
+
+class ScoreQuestions(SQLModel):
+    data: list[ScoreQuestion]
+    count: int
+
+
+ScoreAnswerValue = Literal["real", "not_a_point", "yes", "no", "near", "far", "clear"]
+
+
+class ScoreAnswerIn(SQLModel):
+    """real_rally: real | not_a_point. missed_point (rally_id = the rally after the
+    gap): yes | no, plus the point's winner if known. last_point: near | far (team).
+    switched_ends: yes | no, with `change` (rally_id: the question's). final_scores:
+    clear (removes games_played and final_scores; to correct them, PATCH the video)."""
+
+    kind: ScoreQuestionKind
+    rally_id: int
+    answer: ScoreAnswerValue
+    winner: Team | None = Field(default=None, description="missed_point yes only")
+    change: EndChange | None = Field(default=None, description="switched_ends only")
+
+    @model_validator(mode="after")
+    def check_answer(self) -> Self:
+        allowed: dict[str, tuple[str, ...]] = {
+            "real_rally": ("real", "not_a_point"),
+            "missed_point": ("yes", "no"),
+            "last_point": ("near", "far"),
+            "switched_ends": ("yes", "no"),
+            "final_scores": ("clear",),
+        }
+        if self.answer not in allowed[self.kind]:
+            raise ValueError(
+                f"{self.kind} answers are {' or '.join(allowed[self.kind])}"
+            )
+        if (self.change is None) != (self.kind != "switched_ends"):
+            raise ValueError("change goes with switched_ends answers, and only them")
+        if self.winner is not None and (self.kind, self.answer) != (
+            "missed_point",
+            "yes",
+        ):
+            raise ValueError("winner only goes with a missed_point 'yes'")
+        return self
+
+
+class ScoreAnswers(SQLModel):
+    answers: list[ScoreAnswerIn] = Field(min_length=1, max_length=100)
+
+
+class WinnerOverride(SQLModel):
+    winner: Team | None = Field(
+        description="The team that won this rally (it then counts as a point); null "
+        "gives the decision back to the decoder"
+    )
+
+
+# ---------------------------------------------------------------------------
 # Errors the app handles specially carry a machine-readable code
 # ---------------------------------------------------------------------------
 
 
 class ErrorCode(StrEnum):
+    SCORE_OFF = "score_off"  # score tracking isn't on for this video
+    SCORE_NEEDS_BOUNDS = "score_needs_bounds"  # confirm the match's first/last rally
+    NOT_DOUBLES = "not_doubles"  # scoring works for doubles only (for now)
     TRAJECTORY_MISSING = "trajectory_missing"  # analyzed before trails existed
     REEL_CHANGED = "reel_changed"  # stale save: the reel was saved elsewhere
     REEL_MISSING = "reel_missing"  # the video has no reel yet
@@ -575,14 +1075,23 @@ class TextOverlay(OverlayBase):
     text: str = PydanticField(min_length=1, max_length=OVERLAY_TEXT_MAX_LENGTH)
 
 
-# Overlay types, told apart by `type` (a tagged union already, so error locations
-# like ["overlays", 0, "text", "size"] and the OpenAPI schema stay the same when a
-# type is added). RESERVED, not accepted yet: "score", with the OverlayBase fields
-# (timing, position, size) and no stored content: its content will be computed from
-# the scored match at the source time of the segment playing underneath it. Adding
-# it: a ScoreOverlay(OverlayBase) with type Literal["score"], added to this Union.
+class ScoreOverlay(OverlayBase):
+    """The match's scoreboard (names, games, points, serving dot), drawn in the style
+    of the app's scoreboard. No stored content: the export computes it when it
+    renders, from the video's score at the SOURCE time of the footage underneath:
+    during a rally the score going into that point, after the rally's end the score
+    after it (like a TV broadcast); outside a rally or after the match, the last score
+    before; nothing before the match's first rally. One scoreboard per reel: it can
+    be cut into several parts (several "score" overlays), which mustn't overlap in
+    time. `size` is the scoreboard's font size (the app's 12 px board)."""
+
+    type: Literal["score"]
+
+
+# Overlay types, told apart by `type` (a tagged union, so error locations look like
+# ["overlays", 0, "text", "size"]).
 Overlay = Annotated[
-    Union[TextOverlay],  # noqa: UP007 (one member for now; `|` needs two)
+    TextOverlay | ScoreOverlay,
     PydanticField(discriminator="type"),
 ]
 
@@ -617,9 +1126,9 @@ class ReelEdit(EditModel):
         default=[],
         max_length=MAX_OVERLAYS,
         description="Drawn in list order (later ones on top), each while the reel "
-        'time is inside [start, end). Types: "text". Reserved for later: "score" '
-        "(same timing, position and size fields; no stored content, it shows the "
-        "score of the scored match at the source time of the segment underneath).",
+        'time is inside [start, end). Types: "text", and "score" (the scoreboard, '
+        "computed at export from the scored match at the source time underneath; "
+        "one per reel, possibly cut into parts that don't overlap in time).",
     )
 
     @field_validator("segments")
@@ -632,6 +1141,15 @@ class ReelEdit(EditModel):
     @classmethod
     def check_unique_overlay_ids(cls, overlays: list[Overlay]) -> list[Overlay]:
         _unique_ids(overlays, "overlay")
+        parts = sorted(
+            (o for o in overlays if isinstance(o, ScoreOverlay)), key=lambda o: o.start
+        )
+        for before, after in itertools.pairwise(parts):
+            if after.start < before.end:
+                raise ValueError(
+                    f"score overlays {before.id!r} and {after.id!r} overlap: a reel "
+                    "has one scoreboard, its parts can't overlap in time"
+                )
         return overlays
 
     @model_validator(mode="after")
@@ -811,14 +1329,33 @@ class ExportTextOverlay(BaseModel):
     size: float = PydanticField(description="Font size, fraction of the height")
 
 
+class ExportScoreOverlay(BaseModel):
+    """A part of the scoreboard: no numbers here. The worker fills them in when it
+    renders (from the video's score then), so a re-export shows corrected scores."""
+
+    type: Literal["score"] = "score"
+    start: float = PydanticField(description="Seconds in the exported video")
+    end: float
+    x: float
+    y: float
+    size: float
+
+
+ExportOverlay = Annotated[
+    ExportTextOverlay | ExportScoreOverlay, PydanticField(discriminator="type")
+]
+
+
 class ExportSnapshot(BaseModel):
     """Everything the worker needs to render, with absolute times (stored as JSON).
-    v2: overlays (v1 had bottom captions; migration 4c1e7a9b2d60 converted them)."""
+    v2: overlays (v1 had bottom captions; migration 4c1e7a9b2d60 converted them).
+    Score overlays were added to v2 without a new version: a worker that doesn't know
+    them skips them."""
 
     version: Literal[2] = 2
     format: ReelFormat
     segments: list[ExportSegment]
-    overlays: list[ExportTextOverlay] = PydanticField(
+    overlays: list[ExportOverlay] = PydanticField(
         description="Drawn in list order, later ones on top"
     )
     duration: float = PydanticField(description="Expected output length, seconds")

@@ -15,25 +15,41 @@ from app.models import (
     TRIM_TOLERANCE,
     Correction,
     CorrectionAction,
+    ErrorCode,
+    EvidenceFailureReason,
+    EvidenceJob,
     Export,
     ExportFailureReason,
     ExportPublic,
     ExportSnapshot,
     FailureReason,
+    FirstServer,
     Rally,
     RallyChange,
+    RallyEvidence,
     RallyPublic,
     Reel,
     ReelEdit,
     ReelPublic,
+    ScoreAnswer,
+    ScoreAnswerIn,
+    ScoreGap,
+    ScorePublic,
+    ScoreQuestion,
+    ScoreQuestions,
+    ScoreResult,
+    SwitchEnds,
+    Team,
     User,
     UserCreate,
     UserUpdate,
     Video,
     VideoPublic,
+    VideoUpdate,
     export_filename,
     get_datetime_utc,
 )
+from app.scoring import decoder, score, scoreboard
 
 
 def create_user(*, session: Session, user_create: UserCreate) -> User:
@@ -258,17 +274,18 @@ def get_video_public(*, session: Session, video: Video) -> VideoPublic:
 MAX_ATTEMPTS = 3
 MAX_ERROR_LENGTH = 2000
 
-# Two kinds of jobs share this machinery: videos (rally analysis) and exports (reel
-# renders). Same columns (status, progress, claim_id, claimed_by, attempts,
-# updated_at, failure_reason, error), so one generic implementation each; exports
-# also have a soft delete, and a deleted export is no longer a job.
+# Three kinds of jobs share this machinery: videos (rally analysis), exports (reel
+# renders) and evidence jobs (serve reads for scoring). Same columns (status,
+# progress, claim_id, claimed_by, attempts, updated_at, failure_reason, error), so
+# one generic implementation each; exports also have a soft delete, and a deleted
+# export is no longer a job.
 
 
-def _live_job[J: (Video, Export)](model: type[J]) -> tuple[Any, ...]:
+def _live_job[J: (Video, Export, EvidenceJob)](model: type[J]) -> tuple[Any, ...]:
     return (col(Export.deleted_at).is_(None),) if model is Export else ()
 
 
-def _claimed_job[J: (Video, Export)](
+def _claimed_job[J: (Video, Export, EvidenceJob)](
     model: type[J], job_id: uuid.UUID, claim_id: uuid.UUID
 ) -> tuple[Any, ...]:
     """WHERE clause for "this worker still owns this job"."""
@@ -284,7 +301,7 @@ def _claimed(video_id: uuid.UUID, claim_id: uuid.UUID) -> tuple[Any, ...]:
     return _claimed_job(Video, video_id, claim_id)
 
 
-def _claim_next[J: (Video, Export)](
+def _claim_next[J: (Video, Export, EvidenceJob)](
     session: Session, model: type[J], claimed_by: str
 ) -> J | None:
     """Take the oldest queued job and mark it processing, or return None.
@@ -322,7 +339,7 @@ def _claim_next[J: (Video, Export)](
     return session.get(model, job_id)
 
 
-def _heartbeat[J: (Video, Export)](
+def _heartbeat[J: (Video, Export, EvidenceJob)](
     session: Session,
     model: type[J],
     job_id: uuid.UUID,
@@ -338,7 +355,7 @@ def _heartbeat[J: (Video, Export)](
     return result.rowcount == 1
 
 
-def _fail[J: (Video, Export)](
+def _fail[J: (Video, Export, EvidenceJob)](
     session: Session,
     model: type[J],
     job_id: uuid.UUID,
@@ -361,7 +378,7 @@ def _fail[J: (Video, Export)](
     return result.rowcount == 1
 
 
-def _release[J: (Video, Export)](
+def _release[J: (Video, Export, EvidenceJob)](
     session: Session, model: type[J], job_id: uuid.UUID, claim_id: uuid.UUID
 ) -> bool:
     result = session.exec(
@@ -379,7 +396,7 @@ def _release[J: (Video, Export)](
     return result.rowcount == 1
 
 
-def _requeue_stale[J: (Video, Export)](
+def _requeue_stale[J: (Video, Export, EvidenceJob)](
     session: Session,
     model: type[J],
     stale_after: timedelta,
@@ -455,6 +472,9 @@ def finish_video(
             progress=1.0,
             claim_id=None,
             detector_version=detector_version,
+            # New rallies, new ids: the match's first/last rally must be confirmed again
+            match_start_rally_id=None,
+            match_end_rally_id=None,
             updated_at=func.now(),
         )
     )
@@ -472,6 +492,14 @@ def finish_video(
     session.add_all(new_rallies)
     # Reels aren't touched: their segments are times. Labels of the old rallies now
     # read as null (ReelEdit.with_known_rallies).
+    session.flush()
+    # Scoring: back to "confirm the match's rallies", and evidence for the new ones
+    video = session.exec(
+        select(Video)
+        .where(col(Video.id) == video_id)
+        .execution_options(populate_existing=True)
+    ).one()
+    redecode_score(session=session, video=video)
     session.commit()
     return True
 
@@ -729,6 +757,7 @@ class _Correction:
             raise CorrectionRefused(
                 409, f"Can't change rallies while the video is {video.status}"
             )
+        self.video = video
         self.duration = video.duration
         self.rallies = list(
             session.exec(
@@ -794,6 +823,8 @@ class _Correction:
         updated: Sequence[Rally] = (),
         deleted: Sequence[int] = (),
     ) -> RallyChange:
+        # A rally fix can move the score: re-decode in the same transaction
+        redecode_score(session=self.session, video=self.video)
         self.session.commit()
         rallies = numbered_rallies(session=self.session, video_id=self.video_id)
         by_id = {r.id: r for r in rallies}
@@ -883,6 +914,17 @@ def delete_rally(
     c = _Correction(session, video_id, user_id)
     rally = c.get(rally_id)
     c.log("delete", rally, None, _detected(rally))
+    # The match's first/last rally moves to its neighbour inside the match
+    video, k = c.video, c.rallies.index(rally)
+    first, last = video.match_start_rally_id, video.match_end_rally_id
+    if first == rally_id:
+        nxt = (
+            c.rallies[k + 1].id if k + 1 < len(c.rallies) and last != rally_id else None
+        )
+        move_match_bounds(video, rally_id, nxt)
+    if last == rally_id:
+        prev = c.rallies[k - 1].id if k > 0 and first != rally_id else None
+        move_match_bounds(video, rally_id, prev)
     session.delete(rally)
     return c.finish(deleted=[rally_id])
 
@@ -918,6 +960,8 @@ def split_rally(
     session.add_all([rally, second])
     session.flush()
     assert second.id is not None
+    if c.video.match_end_rally_id == rally_id:  # the match now ends with the 2nd part
+        c.video.match_end_rally_id = second.id
     c.log("split", rally, rally, _detected(rally))
     c.log("split", rally, second, _detected(rally))
     return c.finish(added=[second], updated=[rally])
@@ -960,6 +1004,8 @@ def merge_rallies(
     c.log("merge", first, merged, _detected(first))
     c.log("merge", second, merged, _detected(second))
     old_ids = {first.id, second.id}
+    for old in old_ids:
+        move_match_bounds(c.video, old, merged.id)
     session.delete(first)
     session.delete(second)
     return c.finish(added=[merged], deleted=sorted(old_ids))
@@ -1253,3 +1299,631 @@ def purge_exports(*, session: Session, older_than: timedelta) -> tuple[int, list
     )
     session.commit()
     return expired, [path for _, path in with_files if path]
+
+
+# --- Automatic scoring --------------------------------------------------------
+# Every change that can move the score (rally fixes, match bounds, answers, flipped
+# points, new evidence) re-decodes in the same transaction, with the video row
+# locked (FOR UPDATE), so the stored ScoreResult always matches the rallies. Decoding
+# is CPU-only and takes ~0.3 s for a 20-minute match (app/scoring/decoder.py).
+# Rallies whose evidence is missing or was computed for other times get it from a
+# small worker job (EvidenceJob) queued right here; the worker re-decodes when done.
+
+
+class ScoreRefused(Exception):
+    def __init__(
+        self, status_code: int, detail: str, code: ErrorCode | None = None
+    ) -> None:
+        super().__init__(detail)
+        self.status_code, self.detail, self.code = status_code, detail, code
+
+
+NOT_DOUBLES_DETAIL = (
+    "Score tracking is only available for doubles matches for now (set match_type "
+    "to doubles)"
+)
+
+
+def _lock_video(session: Session, video_id: uuid.UUID) -> Video:
+    video = session.exec(
+        select(Video).where(col(Video.id) == video_id).with_for_update()
+    ).first()
+    if video is None:
+        session.rollback()
+        raise ScoreRefused(404, "Video not found")
+    return video
+
+
+def _ordered_rallies(session: Session, video_id: uuid.UUID) -> list[Rally]:
+    return list(
+        session.exec(
+            select(Rally)
+            .where(col(Rally.video_id) == video_id)
+            .order_by(col(Rally.start), col(Rally.id))
+        ).all()
+    )
+
+
+def _rally_in(rally: Rally) -> score.RallyIn:
+    assert rally.id is not None
+    return score.RallyIn(
+        id=rally.id,
+        start=rally.start,
+        end=rally.end,
+        source=rally.source,
+        confidence=rally.confidence,
+        is_maybe=rally.is_maybe,
+        counts=rally.counts_for_score,
+        winner=None if rally.score_winner is None else _team(rally.score_winner),
+    )
+
+
+def _team(value: str) -> Team:
+    if value not in ("near", "far"):
+        raise ValueError(f"not a team: {value!r}")
+    return "near" if value == "near" else "far"
+
+
+def _evidence_in(row: RallyEvidence) -> score.EvidenceIn:
+    return score.EvidenceIn(
+        start=row.start,
+        end=row.end,
+        prev_end=row.prev_end,
+        p_near_serves=row.p_near_serves,
+        p_far_court_right=row.p_far_court_right,
+        setup_windows=row.setup_windows,
+        gap_setups=row.gap_setups,
+        q_near_landing=row.q_near_landing,
+    )
+
+
+def _evidence_rows(
+    session: Session, video_id: uuid.UUID
+) -> dict[int, score.EvidenceIn]:
+    rows = session.exec(
+        select(RallyEvidence).where(col(RallyEvidence.video_id) == video_id)
+    ).all()
+    return {row.rally_id: _evidence_in(row) for row in rows}
+
+
+def match_bounds_valid(video: Video, rallies: Sequence[Rally]) -> bool:
+    ids = {r.id for r in rallies}
+    return video.match_start_rally_id in ids and video.match_end_rally_id in ids
+
+
+def ensure_evidence_job(*, session: Session, video_id: uuid.UUID) -> None:
+    """Queue an evidence job unless one is already queued (one may be processing:
+    it took its list of rallies when it started). Race-safe: ON CONFLICT DO NOTHING
+    on the partial unique index. Doesn't commit."""
+    now = get_datetime_utc()
+    session.exec(
+        pg_insert(EvidenceJob)
+        .values(id=uuid.uuid4(), video_id=video_id, status="queued", progress=0.0,
+                attempts=0, created_at=now, updated_at=now)
+        .on_conflict_do_nothing(
+            index_elements=[col(EvidenceJob.video_id)],
+            index_where=col(EvidenceJob.status) == "queued",
+        )
+    )  # fmt: skip
+
+
+def redecode_score(*, session: Session, video: Video) -> None:
+    """Bring the video's score up to date: score_status, the stored ScoreResult, and
+    an evidence job if rallies lack evidence. In the caller's transaction (no commit);
+    the caller holds the video row lock."""
+    if not video.track_score or video.match_type != "doubles":
+        video.score_status = "off"
+        session.add(video)
+        session.exec(delete(ScoreResult).where(col(ScoreResult.video_id) == video.id))
+        return
+    rallies = _ordered_rallies(session, video.id)
+    rally_ins = [_rally_in(r) for r in rallies]
+    evidence = _evidence_rows(session, video.id)
+    if (
+        video.status not in ACTIVE_STATUSES
+        and rally_ins
+        and score.needs_evidence(rally_ins, evidence)
+    ):
+        ensure_evidence_job(session=session, video_id=video.id)
+    if not match_bounds_valid(video, rallies):
+        video.score_status = "needs_bounds"
+        session.add(video)
+        session.exec(delete(ScoreResult).where(col(ScoreResult.video_id) == video.id))
+        return
+    assert (
+        video.match_start_rally_id is not None and video.match_end_rally_id is not None
+    )
+    gaps = session.exec(
+        select(ScoreGap)
+        .where(col(ScoreGap.video_id) == video.id)
+        .order_by(col(ScoreGap.created_at), col(ScoreGap.id))
+    ).all()
+    computed = score.compute(
+        score.MatchIn(
+            rallies=rally_ins,
+            start_id=video.match_start_rally_id,
+            end_id=video.match_end_rally_id,
+            first_server=_first_server(video.first_server),
+            evidence=evidence,
+            gaps=[
+                score.GapIn(
+                    g.t, g.missed_point, None if g.winner is None else _team(g.winner)
+                )
+                for g in gaps
+            ],
+            duration=video.duration,
+            switched_ends=dict(video.switched_ends or {}),
+            switch_setting=_switch_setting(video.players_switch_ends),
+            facts=match_facts(video),
+        )
+    )
+    values = {
+        "data": computed.data(),
+        "questions": [q.model_dump() for q in computed.questions],
+        "updated_at": get_datetime_utc(),
+    }
+    session.exec(
+        pg_insert(ScoreResult)
+        .values(video_id=video.id, **values)
+        .on_conflict_do_update(index_elements=[col(ScoreResult.video_id)], set_=values)
+    )
+    video.score_status = "needs_check" if computed.questions else "ready"
+    session.add(video)
+
+
+def _switch_setting(value: str) -> SwitchEnds:
+    return "yes" if value == "yes" else "no" if value == "no" else "unsure"
+
+
+def match_facts(video: Video) -> decoder.Facts | None:
+    """The user's match facts as decoder constraints (None: none given)."""
+    finals: dict[int, tuple[int, int] | str] = {}
+    for game, item in enumerate(video.final_scores or [], 1):
+        if item is None:
+            continue
+        if not item.get("finished", True):
+            finals[game] = decoder.UNFINISHED
+        else:  # near = team A (near at the match's start)
+            finals[game] = (int(item["near"]), int(item["far"]))
+    facts = decoder.Facts(games=video.games_played, finals=finals)
+    return facts if facts else None
+
+
+def _first_server(value: str) -> FirstServer:
+    return "near" if value == "near" else "far" if value == "far" else "unknown"
+
+
+def move_match_bounds(video: Video, old_id: int, new_id: int | None) -> None:
+    """A correction replaced rally old_id by new_id (None: deleted, no replacement)."""
+    if video.match_start_rally_id == old_id:
+        video.match_start_rally_id = new_id
+    if video.match_end_rally_id == old_id:
+        video.match_end_rally_id = new_id
+
+
+def update_video_match(
+    *, session: Session, video_id: uuid.UUID, update: VideoUpdate
+) -> Video:
+    """PATCH /videos/{id}. Raises ScoreRefused (422/409) for invalid changes."""
+    video = _lock_video(session, video_id)
+    changes = update.model_dump(exclude_unset=True)
+    if update.final_scores is not None:  # whole objects (finished stored too)
+        changes["final_scores"] = [
+            None if f is None else f.model_dump() for f in update.final_scores
+        ]
+    for name in ("near_name", "far_name"):
+        if isinstance(changes.get(name), str):
+            changes[name] = changes[name].strip() or None
+    for key in ("match_type", "first_server", "track_score"):
+        if key in changes and changes[key] is None:
+            session.rollback()
+            raise ScoreRefused(422, f"{key} can't be null")
+    match_type = changes.get("match_type", video.match_type)
+    if changes.get("track_score", video.track_score) and match_type != "doubles":
+        session.rollback()
+        raise ScoreRefused(422, NOT_DOUBLES_DETAIL, ErrorCode.NOT_DOUBLES)
+    bounds = {"match_start_rally_id", "match_end_rally_id"} & changes.keys()
+    if bounds:
+        if video.status in ACTIVE_STATUSES:
+            session.rollback()
+            raise ScoreRefused(
+                409,
+                f"Can't change the match's rallies while the video is {video.status}",
+            )
+        rallies = {r.id: r for r in _ordered_rallies(session, video_id)}
+        for key in bounds:
+            if changes[key] is not None and changes[key] not in rallies:
+                session.rollback()
+                raise ScoreRefused(
+                    422, f"Rally {changes[key]} isn't one of this video's rallies"
+                )
+        first = rallies.get(
+            changes.get("match_start_rally_id", video.match_start_rally_id)
+        )
+        last = rallies.get(changes.get("match_end_rally_id", video.match_end_rally_id))
+        if first is not None and last is not None and first.start > last.start:
+            session.rollback()
+            raise ScoreRefused(422, "The match's first rally must come before its last")
+    games = changes.get("games_played", video.games_played)
+    finals = changes.get("final_scores", video.final_scores) or []
+    if games is not None and len(finals) > games:
+        session.rollback()
+        raise ScoreRefused(
+            422,
+            f"{len(finals)} final scores for {games} game{'s' if games > 1 else ''}",
+        )
+    unfinished = [
+        i for i, f in enumerate(finals, 1) if f and not f.get("finished", True)
+    ]
+    if games is not None and unfinished and unfinished[0] != games:
+        session.rollback()
+        raise ScoreRefused(
+            422, f"Only game {games}, the last, can be one that didn't finish"
+        )
+    for key, value in changes.items():
+        setattr(video, key, value)
+    video.updated_at = get_datetime_utc()
+    redecode_score(session=session, video=video)
+    session.commit()
+    session.refresh(video)
+    return video
+
+
+def _score_video(session: Session, video_id: uuid.UUID) -> Video:
+    """Lock a video whose score can be read or answered; ScoreRefused otherwise."""
+    video = _lock_video(session, video_id)
+    _check_score_available(session, video)
+    return video
+
+
+def _check_score_available(session: Session, video: Video) -> None:
+    if video.match_type != "doubles":
+        session.rollback()
+        raise ScoreRefused(422, NOT_DOUBLES_DETAIL, ErrorCode.NOT_DOUBLES)
+    if not video.track_score:
+        session.rollback()
+        raise ScoreRefused(
+            409, "Score tracking is off for this video", ErrorCode.SCORE_OFF
+        )
+    if video.status in ACTIVE_STATUSES:
+        session.rollback()
+        raise ScoreRefused(409, f"The video is {video.status}; its rallies will change")
+    if video.score_status == "needs_bounds":
+        session.rollback()
+        raise ScoreRefused(
+            409,
+            "Confirm the match's first and last rally first (PATCH /videos/{id})",
+            ErrorCode.SCORE_NEEDS_BOUNDS,
+        )
+
+
+def _score_result(session: Session, video: Video) -> ScoreResult:
+    result = session.get(ScoreResult, video.id)
+    # None: e.g. scoring added to the code after the video was set up; no
+    # end_changes / facts: decoded before the decoder had them
+    if result is None or not {"end_changes", "facts"} <= result.data.keys():
+        redecode_score(session=session, video=video)
+        session.commit()
+        result = session.get(ScoreResult, video.id)
+        assert result is not None
+    return result
+
+
+def _evidence_status(session: Session, video_id: uuid.UUID, missing: int) -> str:
+    latest = session.exec(
+        select(EvidenceJob.status)
+        .where(col(EvidenceJob.video_id) == video_id)
+        .order_by(col(EvidenceJob.created_at).desc())
+        .limit(1)
+    ).first()
+    if latest in ACTIVE_STATUSES:
+        return "pending"
+    if latest == "failed" and missing:
+        return "failed"
+    return "ready"
+
+
+def get_score(*, session: Session, video_id: uuid.UUID) -> ScorePublic:
+    video = _score_video(session, video_id)
+    result = _score_result(session, video)
+    data = result.data
+    missing = int(data.get("evidence_missing", 0))
+    out = ScorePublic.model_validate(
+        {
+            **data,
+            "status": video.score_status,
+            "near_name": video.near_name,
+            "far_name": video.far_name,
+            "questions": len(result.questions),
+            "evidence": _evidence_status(session, video.id, missing),
+            "evidence_missing": missing,
+        }
+    )
+    session.commit()
+    return out
+
+
+def get_score_questions(*, session: Session, video_id: uuid.UUID) -> ScoreQuestions:
+    video = _score_video(session, video_id)
+    result = _score_result(session, video)
+    questions = [ScoreQuestion.model_validate(q) for q in result.questions]
+    session.commit()
+    return ScoreQuestions(data=questions, count=len(questions))
+
+
+def _decoder_view(
+    result: ScoreResult, rally_id: int | None, question_id: str
+) -> dict[str, Any]:
+    """What the decoder thought before an answer: the open question (probability,
+    reason) and the decoded rally, for the training log."""
+    view: dict[str, Any] = {}
+    question = next((q for q in result.questions if q.get("id") == question_id), None)
+    if question is not None:
+        view["question"] = {k: question.get(k) for k in ("id", "probability", "reason")}
+    row = next(
+        (r for r in result.data.get("rallies", []) if r.get("rally_id") == rally_id),
+        None,
+    )
+    if row is not None:
+        view["decoded"] = {k: row.get(k) for k in ("counts", "winner", "confidence")}
+    return view
+
+
+def answer_score_questions(
+    *,
+    session: Session,
+    video_id: uuid.UUID,
+    user_id: uuid.UUID,
+    answers: Sequence[ScoreAnswerIn],
+) -> ScoreQuestions:
+    """Apply the answers, log them as training labels, re-decode once."""
+    video = _score_video(session, video_id)
+    result = _score_result(session, video)
+    rallies = _ordered_rallies(session, video_id)
+    position = {r.id: k for k, r in enumerate(rallies)}
+    for a in answers:
+        if a.rally_id not in position:
+            session.rollback()
+            raise ScoreRefused(404, f"Rally {a.rally_id} not found")
+        k = position[a.rally_id]
+        rally = rallies[k]
+        log = ScoreAnswer(
+            video_id=video_id, user_id=user_id, kind=a.kind, rally_id=rally.id,
+            rally_start=rally.start, rally_end=rally.end, answer=a.answer,
+            winner=a.winner, decoder=_decoder_view(result, rally.id, f"{a.kind}:{rally.id}"),
+        )  # fmt: skip
+        if a.kind == "final_scores":  # "clear": the facts go
+            log.decoder = {"games_played": video.games_played,
+                           "final_scores": video.final_scores}  # fmt: skip
+            video.games_played, video.final_scores = None, None
+            session.add(video)
+        elif a.kind == "switched_ends":
+            assert a.change is not None  # ScoreAnswerIn checks it
+            video.switched_ends = {**(video.switched_ends or {}),
+                                   a.change: a.answer == "yes"}  # fmt: skip
+            log.decoder = {
+                **_decoder_view(result, None, f"switched_ends:{a.change}"),
+                "change": a.change,
+                "decoded": next(
+                    (c for c in result.data.get("end_changes", [])
+                     if c.get("change") == a.change), None,
+                ),
+            }  # fmt: skip
+            session.add(video)
+        elif a.kind == "real_rally":
+            rally.counts_for_score = a.answer == "real"
+            if a.answer == "not_a_point":
+                rally.score_winner = None
+            session.add(rally)
+        elif a.kind == "last_point":
+            rally.score_winner = a.answer
+            rally.counts_for_score = True
+            session.add(rally)
+        else:  # missed_point: the gap before this rally
+            gap_start = rallies[k - 1].end if k > 0 else 0.0
+            gap_end = rally.start
+            log.gap_start, log.gap_end = gap_start, gap_end
+            session.exec(
+                delete(ScoreGap).where(
+                    col(ScoreGap.video_id) == video_id,
+                    col(ScoreGap.t) >= gap_start,
+                    col(ScoreGap.t) < gap_end,
+                )
+            )
+            session.add(
+                ScoreGap(
+                    video_id=video_id,
+                    t=(gap_start + gap_end) / 2,
+                    gap_start=gap_start,
+                    gap_end=gap_end,
+                    missed_point=a.answer == "yes",
+                    winner=a.winner,
+                )
+            )
+        session.add(log)
+    session.flush()
+    redecode_score(session=session, video=video)
+    session.commit()
+    return get_score_questions(session=session, video_id=video_id)
+
+
+def override_winner(
+    *,
+    session: Session,
+    video_id: uuid.UUID,
+    user_id: uuid.UUID,
+    rally_id: int,
+    winner: Team | None,
+) -> ScorePublic:
+    """The user says who won this rally (a flipped point); None hands it back to the
+    decoder. Everything is re-decoded with it, so the scores after it follow."""
+    video = _score_video(session, video_id)
+    result = _score_result(session, video)
+    rallies = _ordered_rallies(session, video_id)
+    rally = next((r for r in rallies if r.id == rally_id), None)
+    if rally is None:
+        session.rollback()
+        raise ScoreRefused(404, "Rally not found")
+    ids = [r.id for r in rallies]
+    lo = ids.index(video.match_start_rally_id)
+    hi = ids.index(video.match_end_rally_id)
+    if not lo <= ids.index(rally_id) <= hi:
+        session.rollback()
+        raise ScoreRefused(
+            422, f"Rally {ids.index(rally_id) + 1} isn't part of the match "
+            f"(rallies {lo + 1}-{hi + 1})",
+        )  # fmt: skip
+    session.add(
+        ScoreAnswer(
+            video_id=video_id, user_id=user_id, kind="winner", rally_id=rally_id,
+            rally_start=rally.start, rally_end=rally.end, answer=winner or "none",
+            decoder=_decoder_view(result, rally_id, f"winner:{rally_id}"),
+        )
+    )  # fmt: skip
+    rally.score_winner = winner
+    if winner is not None:
+        rally.counts_for_score = True
+    session.add(rally)
+    session.flush()
+    redecode_score(session=session, video=video)
+    session.commit()
+    return get_score(session=session, video_id=video_id)
+
+
+def scoreboard_steps(*, session: Session, video_id: uuid.UUID) -> scoreboard.Steps:
+    """The video's scoreboard over source time, as it stands NOW (exports read it
+    when they render, so a re-export shows corrected scores). Never shows for a
+    video without a usable score (not tracked, not doubles, match not confirmed)."""
+    video = session.get(Video, video_id)
+    if (
+        video is None
+        or video.match_type != "doubles"
+        or not video.track_score
+        or video.score_status not in ("needs_check", "ready")
+    ):
+        return scoreboard.score_steps(None, None, None)
+    result = session.get(ScoreResult, video_id)
+    return scoreboard.score_steps(
+        None if result is None else result.data, video.near_name, video.far_name
+    )
+
+
+# --- Evidence jobs ---------------------------------------------------------------
+
+
+class EvidenceTask(NamedTuple):
+    """A claimed evidence job: what the worker needs, read before the session closes."""
+
+    id: uuid.UUID
+    video_id: uuid.UUID
+    claim_id: uuid.UUID
+    attempts: int
+    rallies: list[tuple[int, float, float]]  # all the video's: (id, start, end)
+    targets: list[int]  # ids of the rallies to compute evidence for
+
+
+def claim_next_evidence_job(
+    *, session: Session, claimed_by: str
+) -> EvidenceTask | None:
+    job = _claim_next(session, EvidenceJob, claimed_by)
+    if job is None:
+        return None
+    assert job.claim_id is not None
+    rallies = _ordered_rallies(session, job.video_id)
+    targets = score.needs_evidence(
+        [_rally_in(r) for r in rallies], _evidence_rows(session, job.video_id)
+    )
+    session.commit()
+    return EvidenceTask(
+        id=job.id,
+        video_id=job.video_id,
+        claim_id=job.claim_id,
+        attempts=job.attempts,
+        rallies=[(r.id, r.start, r.end) for r in rallies if r.id is not None],
+        targets=targets,
+    )
+
+
+def heartbeat_evidence_job(
+    *, session: Session, job_id: uuid.UUID, claim_id: uuid.UUID, progress: float
+) -> bool:
+    return _heartbeat(session, EvidenceJob, job_id, claim_id, progress)
+
+
+EVIDENCE_FIELDS = (
+    "start", "end", "prev_end", "p_near_serves", "p_far_court_right", "setup_windows",
+    "gap_setups", "q_near_landing", "landing", "near_front",
+)  # fmt: skip
+
+
+def finish_evidence_job(
+    *,
+    session: Session,
+    job_id: uuid.UUID,
+    claim_id: uuid.UUID,
+    version: str,
+    evidence: dict[int, dict[str, Any]],
+) -> bool:
+    """Store the evidence (rallies deleted meanwhile are skipped), mark the job done
+    and re-decode, in one transaction. False = the job is no longer ours."""
+    video_id = session.exec(
+        select(EvidenceJob.video_id).where(col(EvidenceJob.id) == job_id)
+    ).first()
+    if video_id is None:
+        session.rollback()
+        return False
+    video = session.exec(
+        select(Video).where(col(Video.id) == video_id).with_for_update()
+    ).first()
+    result = session.exec(
+        update(EvidenceJob)
+        .where(*_claimed_job(EvidenceJob, job_id, claim_id))
+        .values(status="done", progress=1.0, claim_id=None, updated_at=func.now())
+    )
+    if result.rowcount != 1 or video is None:
+        session.rollback()
+        return False
+    existing = set(
+        session.exec(select(Rally.id).where(col(Rally.video_id) == video_id)).all()
+    )
+    for rally_id, values in evidence.items():
+        if rally_id not in existing:
+            continue
+        row = {k: values.get(k) for k in EVIDENCE_FIELDS}
+        row.update(version=version, created_at=get_datetime_utc())
+        session.exec(
+            pg_insert(RallyEvidence)
+            .values(rally_id=rally_id, video_id=video_id, **row)
+            .on_conflict_do_update(
+                index_elements=[col(RallyEvidence.rally_id)], set_=row
+            )
+        )
+    redecode_score(session=session, video=video)
+    session.commit()
+    return True
+
+
+def fail_evidence_job(
+    *,
+    session: Session,
+    job_id: uuid.UUID,
+    claim_id: uuid.UUID,
+    reason: EvidenceFailureReason,
+    error: str,
+) -> bool:
+    return _fail(session, EvidenceJob, job_id, claim_id, reason, error)
+
+
+def release_evidence_job(
+    *, session: Session, job_id: uuid.UUID, claim_id: uuid.UUID
+) -> bool:
+    return _release(session, EvidenceJob, job_id, claim_id)
+
+
+def requeue_stale_evidence_jobs(
+    *, session: Session, stale_after: timedelta, max_attempts: int = MAX_ATTEMPTS
+) -> tuple[int, int]:
+    return _requeue_stale(
+        session, EvidenceJob, stale_after, max_attempts,
+        EvidenceFailureReason.KEPT_STOPPING,
+    )  # fmt: skip

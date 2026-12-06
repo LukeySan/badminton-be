@@ -12,9 +12,10 @@ One ffmpeg run:
   output size (16:9: scaled, letterboxed if the original isn't 16:9, so the court is
   never cut; 9:16: centre crop, then scaled);
 - concat filter joins them in order, video and audio together;
-- text overlays (PNG images from caption_image.py, sized for this output and
-  placed at their centre inside the safe margin) overlaid while they're on, in list
-  order (later ones on top);
+- overlays: text (caption_image.py) and scoreboard pieces (scoreboard_image.py; a
+  score overlay arrives here already cut into pieces with fixed numbers), PNG images
+  sized for this output and placed at their centre inside the safe margin, overlaid
+  while they're on, in list order (later ones on top);
 - H.264 (CRF 20, yuv420p, +faststart) and AAC.
 No -r and no fps filter: frames keep their own timestamps (-fps_mode passthrough),
 so variable-frame-rate phone video keeps its timing (forcing a rate on phone video
@@ -32,6 +33,7 @@ from collections.abc import Callable
 from typing import Any, TypedDict
 
 import caption_image
+import scoreboard_image
 from job_errors import SourceUnreadable
 
 VIDEO_CODEC = ["-c:v", "libx264", "-preset", "fast", "-crf", "20",
@@ -169,17 +171,24 @@ def run_ffmpeg(
 def overlay_images(
     snapshot: dict[str, Any], width: int, height: int, work: str
 ) -> list[tuple[str, int, int, float, float]]:
-    """Each drawable overlay as a PNG in `work`: (path, x, y, start, end). Types
-    this worker doesn't know (e.g. a future "score") are skipped, as is text with
-    nothing drawable left."""
+    """Each drawable overlay as a PNG in `work`: (path, x, y, start, end). Drawn:
+    "text", and "scoreboard" (a score overlay's piece with its numbers filled in by
+    run_worker, see app/scoring/scoreboard.py). Skipped: other types (including an
+    unresolved "score": no numbers to show) and text with nothing drawable left."""
     out = []
     for k, overlay in enumerate(snapshot.get("overlays", [])):
-        if overlay.get("type") != "text":
+        place = (float(overlay.get("x", 0)), float(overlay.get("y", 0)),
+                 float(overlay.get("size", 0)))  # fmt: skip
+        if overlay.get("type") == "text":
+            image = caption_image.render_text_overlay(
+                overlay["text"], width, height, *place
+            )
+        elif overlay.get("type") == "scoreboard":
+            image = scoreboard_image.render_scoreboard(
+                overlay["board"], width, height, *place
+            )
+        else:
             continue
-        image = caption_image.render_text_overlay(
-            overlay["text"], width, height,
-            float(overlay["x"]), float(overlay["y"]), float(overlay["size"]),
-        )  # fmt: skip
         if image is None:
             continue
         png = os.path.join(work, f"overlay_{k:03d}.png")

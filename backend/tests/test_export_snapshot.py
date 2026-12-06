@@ -153,3 +153,32 @@ def test_reel_time_to_output_time() -> None:
     assert to_output_time(6.1, timeline) == pytest.approx(6.04)
     assert to_output_time(7.5, timeline) == 7.04  # a segment wholly past the video
     assert to_output_time(99, timeline) == 7.04
+
+
+def test_score_overlays_keep_their_place_but_no_numbers() -> None:
+    """The scoreboard's numbers aren't in the snapshot: the worker fills them in when
+    it renders, from the score then (so a re-export shows corrections)."""
+    edit = edit_of(
+        seg(9, 14, id="a"),
+        seg(14, 18, slow_mo=True, id="b"),
+        overlays=[
+            {"id": "s1", "type": "score", "start": 0, "end": 5, "x": 0.2, "y": 0.1,
+             "size": 0.05},
+            text("t", 1, 2),
+            {"id": "s2", "type": "score", "start": 5, "end": 13, "x": 0.2, "y": 0.1},
+        ],
+    )  # fmt: skip
+    overlays = build_snapshot(edit, duration=60).model_dump()["overlays"]
+    assert overlays[0] == {"type": "score", "start": 0, "end": 5, "x": 0.2, "y": 0.1,
+                           "size": 0.05}  # fmt: skip
+    assert overlays[1]["type"] == "text"
+    assert overlays[2] == {"type": "score", "start": 5, "end": 13, "x": 0.2, "y": 0.1,
+                           "size": 0.06}  # fmt: skip
+    assert (
+        ExportSnapshot.model_validate(
+            build_snapshot(edit, duration=60).model_dump(mode="json")
+        )
+        .overlays[2]
+        .type
+        == "score"
+    )
