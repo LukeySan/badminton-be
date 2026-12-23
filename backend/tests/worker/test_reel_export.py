@@ -16,6 +16,7 @@ from PIL import ImageFont
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "worker"))
 import caption_image  # noqa: E402
 import reel_export  # noqa: E402
+import scoreboard_image  # noqa: E402
 from job_errors import SourceUnreadable  # noqa: E402
 
 # Thai shaping needs raqm (FriBiDi). CI has it; locally scripts/test.sh sets it up
@@ -242,7 +243,8 @@ def test_overlay_only_emoji_or_unknown_type_is_skipped(
     vfr_source: Path, tmp_path: Path
 ) -> None:
     out = tmp_path / "e.mp4"
-    score = {**text("", 0, 1), "type": "score"}  # reserved: not drawn (yet)
+    # A score overlay run_worker didn't resolve has no numbers: not drawn
+    score = {**text("", 0, 1), "type": "score"}
     snap = snapshot([seg(0, 1)], overlays=[text("🏸🏸", 0, 1), score])
     assert reel_export.overlay_images(snap, 1280, 720, str(tmp_path)) == []
     render(vfr_source, snap, out)
@@ -476,3 +478,59 @@ def test_a_long_word_starts_its_own_line() -> None:
     piece (at 40 px, 10 W's fill a 400 px line)."""
     lines = caption_image.wrap("Hi " + "W" * 35 + " ok", 40, 400)
     assert lines == ["Hi", "W" * 10, "W" * 10, "W" * 10, "WWWWW ok"]
+
+
+# --- scoreboard ----------------------------------------------------------------------
+
+BOARD = {"near_name": "Britney & Mai", "far_name": "Ken & Joe", "games_near": 1,
+         "games_far": 0, "near": 14, "far": 9, "server": "near"}  # fmt: skip
+
+
+def test_scoreboard_pieces_are_drawn(tmp_path: Path) -> None:
+    piece = {"type": "scoreboard", "start": 0.5, "end": 1.0, "x": 0.2, "y": 0.1,
+             "size": 0.05, "board": BOARD}  # fmt: skip
+    snap = snapshot([seg(0, 1)], overlays=[piece])
+    ((png, x, y, start, end),) = reel_export.overlay_images(
+        snap, 1280, 720, str(tmp_path)
+    )
+    drawn = scoreboard_image.render_scoreboard(BOARD, 1280, 720, 0.2, 0.1, 0.05)
+    assert (x, y, start, end) == (drawn.x, drawn.y, 0.5, 1.0)
+    assert Path(png).exists()
+
+
+@pytest.mark.parametrize(("w", "h"), [(1280, 720), (1080, 1920)])
+def test_scoreboard_layout(w: int, h: int) -> None:
+    """Sizes in ems of size x frame height (the app's 12 px board): at least 15 em
+    wide (but never wider than the safe area: in 9:16 that's the limit at this
+    size), two rows, centred on (x, y) and kept inside the safe margin."""
+    px = round(0.05 * h)
+    drawn = scoreboard_image.render_scoreboard(BOARD, w, h, 0.5, 0.5, 0.05)
+    width, height = drawn.image.size
+    assert width == min(round(15 * px), w - 2 * caption_image.safe_margin(w, h))
+    ascent, descent = ImageFont.truetype(
+        os.path.join(caption_image.FONTS_DIR, "Manrope-ExtraBold.ttf"),
+        round(14 / 12 * px),
+    ).getmetrics()
+    line = max(1, round(px / 12))
+    assert height == 2 * (line + 2 * round(5 / 12 * px) + ascent + descent)
+    assert (
+        abs(drawn.x + width / 2 - w / 2) <= 1 and abs(drawn.y + height / 2 - h / 2) <= 1
+    )
+    corner = scoreboard_image.render_scoreboard(BOARD, w, h, 0.0, 0.0, 0.05)
+    margin = caption_image.safe_margin(w, h)
+    assert (corner.x, corner.y) == (margin, margin)
+    # The panel is see-through at its rounded corners, opaque-ish inside
+    assert corner.image.getpixel((0, 0))[3] == 0
+    assert corner.image.getpixel((width // 2, 2))[3] == round(0.88 * 255)
+
+
+def test_scoreboard_long_names_are_cut_to_the_frame() -> None:
+    long = {**BOARD, "near_name": "Britney Spears & Mai Nakamura-Smithson " * 3}
+    drawn = scoreboard_image.render_scoreboard(long, 1280, 720, 0.5, 0.5, 0.06)
+    margin = caption_image.safe_margin(1280, 720)
+    assert drawn.image.width == 1280 - 2 * margin
+    runs = scoreboard_image.fit_name(long["near_name"], 43, 300)
+    assert "".join(r.text for r in runs).endswith("…")
+    assert scoreboard_image._width(runs, 43) <= 300
+    assert "".join(r.text for r in scoreboard_image.fit_name("Ken", 43, 300)) == "Ken"
+    assert "".join(r.text for r in scoreboard_image.fit_name("🏸", 43, 300)) == "?"

@@ -9,20 +9,27 @@ How rallies are found: [TrackNetV3](https://github.com/qaz812345/TrackNetV3) loc
 shuttle in every frame, then rule-based detection groups "shuttle moving over your court"
 into rallies.
 
+For doubles it can also keep the **score**: the server of each rally is the winner of
+the one before, and who serves can be read from where the players stand (an RTMO pose
+model looks at the 3 s before each rally). Badminton's rules then decode who won every
+point; the app asks the user about the few rallies the serves can't settle.
+
 The API is built on the
 [Full Stack FastAPI Template](https://github.com/fastapi/full-stack-fastapi-template):
 FastAPI, SQLModel, PostgreSQL, Alembic migrations, JWT login, pytest.
 
 > **Status: beta prototype.** Working end to end: upload → mark court → queue → the
 > worker finds the rallies → `GET /videos/{id}/rallies`, rally corrections, thumbnail
-> strips, reels (highlight edit lists), shuttle trajectories. Not yet: deployment.
+> strips, reels (highlight edit lists), shuttle trajectories, exports, automatic
+> scoring for doubles. Not yet: deployment.
 
 ## Repo layout
 
 ```
 backend/             FastAPI API (the template's "app" package)
   app/
-    api/routes/        endpoints: login, users, utils, health, videos, rallies, reels
+    api/routes/        endpoints: login, users, utils, health, videos, rallies, reels,
+                       exports, score
     api/errors.py      errors with a machine-readable code (trajectory_missing, ...)
     models.py          database tables + API input/output models (SQLModel)
     crud.py            database operations, incl. video status changes
@@ -30,15 +37,22 @@ backend/             FastAPI API (the template's "app" package)
     trajectory.py      reads the per-video shuttle trajectory file
     thumbnails.py      finds the per-video thumbnail strip files
     export_snapshot.py what an export plays, fixed when it's requested (pure)
+    scoring/           automatic scoring (pure Python): the rules decoder, evidence ->
+                       decoder inputs, questions
     purge.py           deletes exported MP4s 7 days after they were requested
     core/              settings, database engine, password + token security
     alembic/versions/  database migrations
   tests/             pytest (incl. the worker loop, with a fake pipeline)
   scripts/           prestart (migrate + create admin), test, lint, format
 worker/              processing: 512x288 analysis copy → TrackNet shuttle tracking → rally detection
-  run_worker.py        the job loop: claims queued exports, then videos
+  run_worker.py        the job loop: claims evidence jobs, then exports, then videos
+  poses.py             RTMO player poses around serves (onnxruntime)
+  score_evidence.py    per-rally evidence for scoring (serving side, set-ups, landing)
+  evidence_job.py      one evidence job: poses + evidence for the rallies that need it
+  court_geometry.py    court model + camera from the 4 corners (copied from research)
   reel_export.py       renders a reel export with ffmpeg (from the original upload)
   caption_image.py     text overlay images (Pillow), styled like the app; fonts/ (OFL)
+  scoreboard_image.py  the score overlay's scoreboard image (Pillow)
   pipeline.py          one video in, rallies out (also a CLI)
   detector.py          detect_rallies(): v1 (rules) or v1.1 (rules + classifier + model boundaries)
   rally_features.py    v1.1's feature code (copied from research; inference only)
@@ -87,6 +101,16 @@ it from the research folder:
 ```bash
 cp ../badminton-test/TrackNetV3/ckpts/TrackNet_best.pt worker/ckpts/
 ```
+
+For automatic scoring, also the RTMO-s pose model (OpenMMLab, Apache-2.0), see
+`worker/ckpts/README.md`:
+
+```bash
+cp ../badminton-test/TrackNetV3/third_party/Good-Badminton/weights/rtmo-s_8xb32-600e_body7-640x640-dac2bf74_20231211.onnx worker/ckpts/
+```
+
+It runs with onnxruntime: CoreML on a Mac, CUDA on an NVIDIA PC (`onnxruntime-gpu`
+1.32 needs CUDA 13 and cuDNN 9; with an older CUDA it falls back to the CPU).
 
 ## Run
 
@@ -205,9 +229,13 @@ same overlay works in 16:9 and 9:16 and at any quality; `size` is the text heigh
 (font size) as a fraction of the output frame's height (0.03-0.15, default 0.06).
 Saving clamps overlays to the reel's length: one running past the end is cut there,
 one starting too late keeps the last 0.3 s (a reel without segments keeps them as
-they are). Types: `"text"` (`text`, up to 80 characters). `"score"` is reserved for
-later (same timing, position and size; no stored content, it will show the scored
-match's score at the source time underneath) and is rejected for now.
+they are). Types: `"text"` (`text`, up to 80 characters) and `"score"`: the match's
+scoreboard (team names, games, points, serving dot), with no stored content. An
+export fills in the numbers when it renders, from the score at the source time of
+the footage underneath: during a rally the score going into it, after the rally's end
+the score after it (like TV), after the match the final score, before the match
+nothing. A corrected score shows up in the next export by itself. One scoreboard per
+reel: several `"score"` items (parts) are fine, as long as they don't overlap in time.
 Rejected with 422 (with the usual `loc`, e.g. `["body","edit","segments",2,"end"]`,
 `["body","edit","overlays",0,"text","size"]`): segments shorter than 0.3 s,
 backwards, past the end of the video, repeated ids; overlays shorter than 0.3 s,
@@ -280,6 +308,34 @@ curl -H "$H" -X POST $B/videos/$ID/process
 curl -H "$H" $B/videos/$ID/rallies
 ```
 
+### Automatic scoring (doubles)
+
+Score tracking is for doubles only (422 `not_doubles` otherwise). Turn it on when
+uploading (form fields `match_type=doubles`, `track_score=true`, optionally
+`near_name`, `far_name`, `first_server`) or later with `PATCH /videos/{id}`. After the
+video is processed, the worker reads each rally's serve (a short "evidence" job, ~4 s
+per video-minute on a T4 GPU). Then:
+
+```bash
+# the match's first and last rally (warm-up before and practice after don't count)
+curl -H "$H" -X PATCH $B/videos/$ID -H 'content-type: application/json' \
+  -d '{"match_start_rally_id": 101, "match_end_rally_id": 152}'
+curl -H "$H" $B/videos/$ID/score/questions   # "real rally?", "missed point?", "last point?"
+curl -H "$H" -X POST $B/videos/$ID/score/answers -H 'content-type: application/json' \
+  -d '{"answers": [{"kind": "last_point", "rally_id": 152, "answer": "far"}]}'
+curl -H "$H" $B/videos/$ID/score              # every point's winner and the score after it
+curl -H "$H" -X PUT $B/videos/$ID/score/rallies/120 -H 'content-type: application/json' \
+  -d '{"winner": "near"}'                     # flip a point; the rest follows
+```
+
+Teams are `near` / `far`: the side each team is on when the match starts (they keep
+the name after changing ends). `score_status` on the video says what's next: `off`,
+`needs_bounds`, `needs_check` (open questions) or `ready`. Rally corrections, new
+bounds and confirmed "maybes" re-decode the score by themselves; changed or new
+rallies get their serves read by another short worker job. Every answer and flipped
+point is logged in `score_answer` (training data). How it works and how accurate it is:
+research EXPERIMENTS.md, experiments 9 and 10.
+
 ## Tests and checks
 
 ```bash
@@ -341,8 +397,9 @@ packages usually bring it already).
 **Restart the worker after switching branches or pulling.** It loads the code once;
 mixing an old loop with new code on disk crashed it once.
 
-It checks the queue every 5 s (`--poll`). Queued **exports** go first (they take
-seconds to minutes; see "Reel exports" below). Otherwise it takes the oldest queued
+It checks the queue every 5 s (`--poll`). Queued **evidence jobs** go first (serve
+reads for scoring: seconds, someone is waiting for their score), then **exports**
+(seconds to minutes; see "Reel exports" below). Otherwise it takes the oldest queued
 video and sets it to
 `processing` → `done` (rallies saved) or `failed` (with the error in `error`).
 The rally detector comes from `DETECTOR_VERSION` in `.env` (`v1.1` by default, `v1` for
@@ -404,6 +461,11 @@ uv run --package worker python worker/backfill_thumbnails.py --video <id> --forc
   export's resolution, overlaid while they're on, in list order: light text on a dark
   rounded box, centred on (x, y) and kept inside a small safe margin (3% of the
   shorter side). Emoji aren't drawn (no bundled font has them).
+- Score overlays: when the worker takes the export, it reads the video's current score
+  and cuts each score overlay into pieces with fixed numbers, following the source
+  time of the clip under it (`backend/app/scoring/scoreboard.py`). Each piece is drawn
+  with Pillow in the app's scoreboard style (`worker/scoreboard_image.py`). Without a
+  usable score (scoring off, match not confirmed) the board isn't drawn.
 - Long text wraps where the browser would wrap it: ICU's line breaking (PyICU), which
   breaks Thai, written without spaces, between dictionary words. A fixture shared
   with the frontend (`backend/tests/fixtures/line_breaks/`, made with the browser's
@@ -541,6 +603,11 @@ is outside the frame.
   `brew install fribidi` and set `DYLD_FALLBACK_LIBRARY_PATH` (see The worker).
 - **A video failed with `FileNotFoundError ... TrackNet_best.pt`**: copy the model weights
   into `worker/ckpts/` (see Setup), then queue the video again.
+- **Score shows `evidence: failed` ("The pose model isn't installed on the worker")**:
+  copy the RTMO model into `worker/ckpts/` (see Setup); any change to the video's
+  score (e.g. `PATCH` with `{"track_score": true}`) queues the job again.
+- **Score stays `evidence: pending`**: the worker isn't running, or was started before
+  scoring existed (restart it).
 - **A different Python environment is active** (uv warns that `VIRTUAL_ENV` doesn't
   match): harmless, uv uses the project's `.venv`. Run `deactivate` to silence it.
 - **VS Code shows "Unable to import ..."**: *Python: Select Interpreter* →
@@ -559,3 +626,7 @@ run in Docker. Containers for the API and a CUDA worker come with deployment.
   by Sebastián Ramírez, MIT license (`backend/TEMPLATE_LICENSE`)
 - [TrackNetV3](https://github.com/qaz812345/TrackNetV3), MIT license
   (`worker/tracknet/LICENSE`)
+- RTMO pose model ([OpenMMLab](https://github.com/open-mmlab/mmpose), Apache-2.0), the
+  file shipped by [Good-Badminton](https://github.com/yo-WASSUP/Good-Badminton);
+  inference ported from [rtmlib](https://github.com/Tau-J/rtmlib) (Apache-2.0) in
+  `worker/poses.py`

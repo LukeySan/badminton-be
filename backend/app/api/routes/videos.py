@@ -4,7 +4,7 @@ import uuid
 from pathlib import Path
 from typing import Annotated, Any
 
-from fastapi import APIRouter, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, Response
 from sqlmodel import Session
 
@@ -15,10 +15,13 @@ from app.core.config import settings
 from app.core.security import create_file_token, verify_file_token
 from app.core.upload_limit import format_bytes
 from app.models import (
+    TEAM_NAME_MAX_LENGTH,
     CourtUpdate,
     ErrorCode,
     ErrorWithCode,
     FileUrl,
+    FirstServer,
+    MatchType,
     Message,
     RalliesPublic,
     ThumbnailUrls,
@@ -27,6 +30,7 @@ from app.models import (
     Video,
     VideoPublic,
     VideosPublic,
+    VideoUpdate,
 )
 
 router = APIRouter(prefix="/videos", tags=["videos"])
@@ -92,17 +96,29 @@ def read_videos(
         413: {"description": "File larger than MAX_UPLOAD_BYTES (2 GB)"},
         415: {"description": "Not a video file type"},
         422: {
-            "description": "Video longer than MAX_VIDEO_MINUTES (60), or invalid form"
+            "description": "Video longer than MAX_VIDEO_MINUTES (60), invalid form, "
+            "or track_score for a match that isn't doubles (code not_doubles)"
         },
     },
 )
 def upload_video(
-    session: SessionDep, current_user: CurrentUser, file: UploadFile
+    session: SessionDep,
+    current_user: CurrentUser,
+    file: UploadFile,
+    match_type: Annotated[MatchType, Form()] = "unknown",
+    near_name: Annotated[str | None, Form(max_length=TEAM_NAME_MAX_LENGTH)] = None,
+    far_name: Annotated[str | None, Form(max_length=TEAM_NAME_MAX_LENGTH)] = None,
+    first_server: Annotated[FirstServer, Form()] = "unknown",
+    track_score: Annotated[bool, Form()] = False,
 ) -> Any:
     """
     Upload a video (multipart, field `file`). Status starts as `uploaded`.
     Limits: MAX_UPLOAD_BYTES (413) and MAX_VIDEO_MINUTES (422).
+    Optional form fields: the match (same as PATCH /videos/{id}); track_score needs
+    match_type doubles.
     """
+    if track_score and match_type != "doubles":
+        raise CodedHTTPException(422, ErrorCode.NOT_DOUBLES, crud.NOT_DOUBLES_DETAIL)
     ext = Path(file.filename or "").suffix.lower()
     if ext not in VIDEO_EXTENSIONS:
         raise HTTPException(
@@ -149,6 +165,12 @@ def upload_video(
         owner_id=current_user.id,
         filename=(file.filename or f"video{ext}")[:255],
         storage_path=storage_path,
+        match_type=match_type,
+        near_name=(near_name or "").strip() or None,
+        far_name=(far_name or "").strip() or None,
+        first_server=first_server,
+        track_score=track_score,
+        score_status="needs_bounds" if track_score else "off",
         **info,
     )
     session.add(video)
@@ -164,6 +186,39 @@ def read_video(session: SessionDep, current_user: CurrentUser, id: uuid.UUID) ->
     size, court, rally count and total rally time.
     """
     video = get_video_for_user(session, current_user, id)
+    return crud.get_video_public(session=session, video=video)
+
+
+@router.patch(
+    "/{id}",
+    response_model=VideoPublic,
+    responses={
+        409: {"description": "Changing the match's rallies while queued/processing"},
+        422: {
+            "model": ErrorWithCode,
+            "description": "code not_doubles: track_score needs match_type doubles. "
+            "Without a code: a rally that isn't this video's, or the first rally "
+            "after the last",
+        },
+    },
+)
+def update_video(
+    session: SessionDep, current_user: CurrentUser, id: uuid.UUID, body: VideoUpdate
+) -> Any:
+    """
+    Change the match: type, team names, first server, score tracking, and the
+    match's first and last rally (warm-up before / practice after don't count).
+    Only the fields sent change. Turning track_score on for a processed video starts
+    reading the serves (a short worker job); setting the first and last rally makes
+    the score available (GET /videos/{id}/score).
+    """
+    get_video_for_user(session, current_user, id)
+    try:
+        video = crud.update_video_match(session=session, video_id=id, update=body)
+    except crud.ScoreRefused as e:
+        if e.code is not None:
+            raise CodedHTTPException(e.status_code, e.code, e.detail)
+        raise HTTPException(status_code=e.status_code, detail=e.detail)
     return crud.get_video_public(session=session, video=video)
 
 

@@ -13,12 +13,15 @@ cut, at most TRIM_TOLERANCE).
 
 from app.models import (
     SLOW_MO_FACTOR,
+    ExportOverlay,
+    ExportScoreOverlay,
     ExportSegment,
     ExportSnapshot,
     ExportTextOverlay,
     Overlay,
     ReelEdit,
     ReelFormat,
+    TextOverlay,
 )
 
 MIN_OUTPUT_OVERLAY = 0.01  # seconds: shorter than a frame isn't drawn
@@ -71,23 +74,24 @@ def to_output_time(t: float, timeline: list[tuple[float, float, float]]) -> floa
 
 def map_overlays(
     overlays: list[Overlay], timeline: list[tuple[float, float, float]]
-) -> list[ExportTextOverlay]:
-    out: list[ExportTextOverlay] = []
+) -> list[ExportOverlay]:
+    """Text overlays keep their text; score overlays only their timing and place (the
+    worker computes the numbers when it renders)."""
+    out: list[ExportOverlay] = []
     for overlay in overlays:
         start = _round(to_output_time(overlay.start, timeline))
         end = _round(to_output_time(overlay.end, timeline))
         if end - start < MIN_OUTPUT_OVERLAY:
             continue
-        out.append(
-            ExportTextOverlay(
-                text=overlay.text,
-                start=start,
-                end=end,
-                x=overlay.x,
-                y=overlay.y,
-                size=overlay.size,
+        x, y, size = overlay.x, overlay.y, overlay.size
+        if isinstance(overlay, TextOverlay):
+            out.append(
+                ExportTextOverlay(
+                    text=overlay.text, start=start, end=end, x=x, y=y, size=size
+                )
             )
-        )
+        else:
+            out.append(ExportScoreOverlay(start=start, end=end, x=x, y=y, size=size))
     return out
 
 

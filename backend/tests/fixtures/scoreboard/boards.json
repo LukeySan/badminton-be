@@ -1,0 +1,2297 @@
+{
+ "about": "What the scoreboard shows at a source time (backend app/scoring/scoreboard.py, drawn by exports; frontend src/components/Score/score.ts boardAt, the editor preview and Highlights): nothing before the match, during a rally the score going into it, from its end the score after it; after a game's last point that game's final score (games updated) until the next rally starts, then 0-0. Made by backend tests/scoring/test_scoreboard.py (UPDATE_SCOREBOARD_FIXTURE=1).",
+ "score": {
+  "near_name": "Britney & Mai",
+  "far_name": null,
+  "first_server": "near",
+  "rallies": [
+   {
+    "rally_id": 1,
+    "start": 10.0,
+    "end": 18.0,
+    "score": {
+     "game": 1,
+     "near": 1,
+     "far": 0,
+     "games_near": 0,
+     "games_far": 0,
+     "server": "near",
+     "game_end": false,
+     "match_end": false
+    }
+   },
+   {
+    "rally_id": 2,
+    "start": 30.0,
+    "end": 38.0,
+    "score": {
+     "game": 1,
+     "near": 2,
+     "far": 0,
+     "games_near": 0,
+     "games_far": 0,
+     "server": "near",
+     "game_end": false,
+     "match_end": false
+    }
+   },
+   {
+    "rally_id": 3,
+    "start": 50.0,
+    "end": 58.0,
+    "score": {
+     "game": 1,
+     "near": 3,
+     "far": 0,
+     "games_near": 0,
+     "games_far": 0,
+     "server": "near",
+     "game_end": false,
+     "match_end": false
+    }
+   },
+   {
+    "rally_id": 4,
+    "start": 70.0,
+    "end": 78.0,
+    "score": {
+     "game": 1,
+     "near": 4,
+     "far": 0,
+     "games_near": 0,
+     "games_far": 0,
+     "server": "near",
+     "game_end": false,
+     "match_end": false
+    }
+   },
+   {
+    "rally_id": 5,
+    "start": 90.0,
+    "end": 98.0,
+    "score": {
+     "game": 1,
+     "near": 5,
+     "far": 0,
+     "games_near": 0,
+     "games_far": 0,
+     "server": "near",
+     "game_end": false,
+     "match_end": false
+    }
+   },
+   {
+    "rally_id": 6,
+    "start": 110.0,
+    "end": 118.0,
+    "score": {
+     "game": 1,
+     "near": 6,
+     "far": 0,
+     "games_near": 0,
+     "games_far": 0,
+     "server": "near",
+     "game_end": false,
+     "match_end": false
+    }
+   },
+   {
+    "rally_id": 7,
+    "start": 130.0,
+    "end": 138.0,
+    "score": {
+     "game": 1,
+     "near": 7,
+     "far": 0,
+     "games_near": 0,
+     "games_far": 0,
+     "server": "near",
+     "game_end": false,
+     "match_end": false
+    }
+   },
+   {
+    "rally_id": 8,
+    "start": 150.0,
+    "end": 158.0,
+    "score": {
+     "game": 1,
+     "near": 8,
+     "far": 0,
+     "games_near": 0,
+     "games_far": 0,
+     "server": "near",
+     "game_end": false,
+     "match_end": false
+    }
+   },
+   {
+    "rally_id": 9,
+    "start": 170.0,
+    "end": 178.0,
+    "score": {
+     "game": 1,
+     "near": 9,
+     "far": 0,
+     "games_near": 0,
+     "games_far": 0,
+     "server": "near",
+     "game_end": false,
+     "match_end": false
+    }
+   },
+   {
+    "rally_id": 10,
+    "start": 190.0,
+    "end": 198.0,
+    "score": {
+     "game": 1,
+     "near": 10,
+     "far": 0,
+     "games_near": 0,
+     "games_far": 0,
+     "server": "near",
+     "game_end": false,
+     "match_end": false
+    }
+   },
+   {
+    "rally_id": 11,
+    "start": 210.0,
+    "end": 218.0,
+    "score": {
+     "game": 1,
+     "near": 11,
+     "far": 0,
+     "games_near": 0,
+     "games_far": 0,
+     "server": "near",
+     "game_end": false,
+     "match_end": false
+    }
+   },
+   {
+    "rally_id": 12,
+    "start": 230.0,
+    "end": 238.0,
+    "score": {
+     "game": 1,
+     "near": 12,
+     "far": 0,
+     "games_near": 0,
+     "games_far": 0,
+     "server": "near",
+     "game_end": false,
+     "match_end": false
+    }
+   },
+   {
+    "rally_id": 13,
+    "start": 250.0,
+    "end": 258.0,
+    "score": {
+     "game": 1,
+     "near": 13,
+     "far": 0,
+     "games_near": 0,
+     "games_far": 0,
+     "server": "near",
+     "game_end": false,
+     "match_end": false
+    }
+   },
+   {
+    "rally_id": 14,
+    "start": 270.0,
+    "end": 278.0,
+    "score": {
+     "game": 1,
+     "near": 14,
+     "far": 0,
+     "games_near": 0,
+     "games_far": 0,
+     "server": "near",
+     "game_end": false,
+     "match_end": false
+    }
+   },
+   {
+    "rally_id": 15,
+    "start": 290.0,
+    "end": 298.0,
+    "score": {
+     "game": 1,
+     "near": 15,
+     "far": 0,
+     "games_near": 0,
+     "games_far": 0,
+     "server": "near",
+     "game_end": false,
+     "match_end": false
+    }
+   },
+   {
+    "rally_id": 16,
+    "start": 310.0,
+    "end": 318.0,
+    "score": {
+     "game": 1,
+     "near": 16,
+     "far": 0,
+     "games_near": 0,
+     "games_far": 0,
+     "server": "near",
+     "game_end": false,
+     "match_end": false
+    }
+   },
+   {
+    "rally_id": 17,
+    "start": 330.0,
+    "end": 338.0,
+    "score": {
+     "game": 1,
+     "near": 17,
+     "far": 0,
+     "games_near": 0,
+     "games_far": 0,
+     "server": "near",
+     "game_end": false,
+     "match_end": false
+    }
+   },
+   {
+    "rally_id": 18,
+    "start": 350.0,
+    "end": 358.0,
+    "score": {
+     "game": 1,
+     "near": 18,
+     "far": 0,
+     "games_near": 0,
+     "games_far": 0,
+     "server": "near",
+     "game_end": false,
+     "match_end": false
+    }
+   },
+   {
+    "rally_id": 19,
+    "start": 370.0,
+    "end": 378.0,
+    "score": {
+     "game": 1,
+     "near": 19,
+     "far": 0,
+     "games_near": 0,
+     "games_far": 0,
+     "server": "near",
+     "game_end": false,
+     "match_end": false
+    }
+   },
+   {
+    "rally_id": 20,
+    "start": 390.0,
+    "end": 398.0,
+    "score": {
+     "game": 1,
+     "near": 20,
+     "far": 0,
+     "games_near": 0,
+     "games_far": 0,
+     "server": "near",
+     "game_end": false,
+     "match_end": false
+    }
+   },
+   {
+    "rally_id": 21,
+    "start": 410.0,
+    "end": 418.0,
+    "score": {
+     "game": 1,
+     "near": 20,
+     "far": 1,
+     "games_near": 0,
+     "games_far": 0,
+     "server": "far",
+     "game_end": false,
+     "match_end": false
+    }
+   },
+   {
+    "rally_id": 22,
+    "start": 430.0,
+    "end": 438.0,
+    "score": {
+     "game": 1,
+     "near": 21,
+     "far": 1,
+     "games_near": 1,
+     "games_far": 0,
+     "server": "near",
+     "game_end": true,
+     "match_end": false
+    }
+   },
+   {
+    "rally_id": 23,
+    "start": 450.0,
+    "end": 458.0,
+    "score": {
+     "game": 2,
+     "near": 0,
+     "far": 1,
+     "games_near": 1,
+     "games_far": 0,
+     "server": "far",
+     "game_end": false,
+     "match_end": false
+    }
+   },
+   {
+    "rally_id": 24,
+    "start": 470.0,
+    "end": 478.0,
+    "score": {
+     "game": 2,
+     "near": 0,
+     "far": 1,
+     "games_near": 1,
+     "games_far": 0,
+     "server": "far",
+     "game_end": false,
+     "match_end": false
+    }
+   },
+   {
+    "rally_id": 25,
+    "start": 490.0,
+    "end": 498.0,
+    "score": {
+     "game": 2,
+     "near": 1,
+     "far": 1,
+     "games_near": 1,
+     "games_far": 0,
+     "server": "near",
+     "game_end": false,
+     "match_end": false
+    }
+   },
+   {
+    "rally_id": 26,
+    "start": 530.0,
+    "end": 538.0,
+    "score": {
+     "game": 2,
+     "near": 2,
+     "far": 2,
+     "games_near": 1,
+     "games_far": 0,
+     "server": "near",
+     "game_end": false,
+     "match_end": false
+    }
+   }
+  ],
+  "missed_points": [
+   {
+    "before_rally_id": 26,
+    "score": {
+     "game": 2,
+     "near": 1,
+     "far": 2,
+     "games_near": 1,
+     "games_far": 0,
+     "server": "far",
+     "game_end": false,
+     "match_end": false
+    }
+   }
+  ]
+ },
+ "checks": [
+  {
+   "t": 0.0,
+   "board": null
+  },
+  {
+   "t": 9.99,
+   "board": null
+  },
+  {
+   "t": 10.0,
+   "board": {
+    "game": 1,
+    "near": 0,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 14.0,
+   "board": {
+    "game": 1,
+    "near": 0,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 17.99,
+   "board": {
+    "game": 1,
+    "near": 0,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 18.0,
+   "board": {
+    "game": 1,
+    "near": 1,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 24.0,
+   "board": {
+    "game": 1,
+    "near": 1,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 29.99,
+   "board": {
+    "game": 1,
+    "near": 1,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 30.0,
+   "board": {
+    "game": 1,
+    "near": 1,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 34.0,
+   "board": {
+    "game": 1,
+    "near": 1,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 37.99,
+   "board": {
+    "game": 1,
+    "near": 1,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 38.0,
+   "board": {
+    "game": 1,
+    "near": 2,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 44.0,
+   "board": {
+    "game": 1,
+    "near": 2,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 49.99,
+   "board": {
+    "game": 1,
+    "near": 2,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 50.0,
+   "board": {
+    "game": 1,
+    "near": 2,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 54.0,
+   "board": {
+    "game": 1,
+    "near": 2,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 57.99,
+   "board": {
+    "game": 1,
+    "near": 2,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 58.0,
+   "board": {
+    "game": 1,
+    "near": 3,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 64.0,
+   "board": {
+    "game": 1,
+    "near": 3,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 69.99,
+   "board": {
+    "game": 1,
+    "near": 3,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 70.0,
+   "board": {
+    "game": 1,
+    "near": 3,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 74.0,
+   "board": {
+    "game": 1,
+    "near": 3,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 77.99,
+   "board": {
+    "game": 1,
+    "near": 3,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 78.0,
+   "board": {
+    "game": 1,
+    "near": 4,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 84.0,
+   "board": {
+    "game": 1,
+    "near": 4,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 89.99,
+   "board": {
+    "game": 1,
+    "near": 4,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 90.0,
+   "board": {
+    "game": 1,
+    "near": 4,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 94.0,
+   "board": {
+    "game": 1,
+    "near": 4,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 97.99,
+   "board": {
+    "game": 1,
+    "near": 4,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 98.0,
+   "board": {
+    "game": 1,
+    "near": 5,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 104.0,
+   "board": {
+    "game": 1,
+    "near": 5,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 109.99,
+   "board": {
+    "game": 1,
+    "near": 5,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 110.0,
+   "board": {
+    "game": 1,
+    "near": 5,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 114.0,
+   "board": {
+    "game": 1,
+    "near": 5,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 117.99,
+   "board": {
+    "game": 1,
+    "near": 5,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 118.0,
+   "board": {
+    "game": 1,
+    "near": 6,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 124.0,
+   "board": {
+    "game": 1,
+    "near": 6,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 129.99,
+   "board": {
+    "game": 1,
+    "near": 6,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 130.0,
+   "board": {
+    "game": 1,
+    "near": 6,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 134.0,
+   "board": {
+    "game": 1,
+    "near": 6,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 137.99,
+   "board": {
+    "game": 1,
+    "near": 6,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 138.0,
+   "board": {
+    "game": 1,
+    "near": 7,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 144.0,
+   "board": {
+    "game": 1,
+    "near": 7,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 149.99,
+   "board": {
+    "game": 1,
+    "near": 7,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 150.0,
+   "board": {
+    "game": 1,
+    "near": 7,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 154.0,
+   "board": {
+    "game": 1,
+    "near": 7,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 157.99,
+   "board": {
+    "game": 1,
+    "near": 7,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 158.0,
+   "board": {
+    "game": 1,
+    "near": 8,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 164.0,
+   "board": {
+    "game": 1,
+    "near": 8,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 169.99,
+   "board": {
+    "game": 1,
+    "near": 8,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 170.0,
+   "board": {
+    "game": 1,
+    "near": 8,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 174.0,
+   "board": {
+    "game": 1,
+    "near": 8,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 177.99,
+   "board": {
+    "game": 1,
+    "near": 8,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 178.0,
+   "board": {
+    "game": 1,
+    "near": 9,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 184.0,
+   "board": {
+    "game": 1,
+    "near": 9,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 189.99,
+   "board": {
+    "game": 1,
+    "near": 9,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 190.0,
+   "board": {
+    "game": 1,
+    "near": 9,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 194.0,
+   "board": {
+    "game": 1,
+    "near": 9,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 197.99,
+   "board": {
+    "game": 1,
+    "near": 9,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 198.0,
+   "board": {
+    "game": 1,
+    "near": 10,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 204.0,
+   "board": {
+    "game": 1,
+    "near": 10,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 209.99,
+   "board": {
+    "game": 1,
+    "near": 10,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 210.0,
+   "board": {
+    "game": 1,
+    "near": 10,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 214.0,
+   "board": {
+    "game": 1,
+    "near": 10,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 217.99,
+   "board": {
+    "game": 1,
+    "near": 10,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 218.0,
+   "board": {
+    "game": 1,
+    "near": 11,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 224.0,
+   "board": {
+    "game": 1,
+    "near": 11,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 229.99,
+   "board": {
+    "game": 1,
+    "near": 11,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 230.0,
+   "board": {
+    "game": 1,
+    "near": 11,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 234.0,
+   "board": {
+    "game": 1,
+    "near": 11,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 237.99,
+   "board": {
+    "game": 1,
+    "near": 11,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 238.0,
+   "board": {
+    "game": 1,
+    "near": 12,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 244.0,
+   "board": {
+    "game": 1,
+    "near": 12,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 249.99,
+   "board": {
+    "game": 1,
+    "near": 12,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 250.0,
+   "board": {
+    "game": 1,
+    "near": 12,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 254.0,
+   "board": {
+    "game": 1,
+    "near": 12,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 257.99,
+   "board": {
+    "game": 1,
+    "near": 12,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 258.0,
+   "board": {
+    "game": 1,
+    "near": 13,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 264.0,
+   "board": {
+    "game": 1,
+    "near": 13,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 269.99,
+   "board": {
+    "game": 1,
+    "near": 13,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 270.0,
+   "board": {
+    "game": 1,
+    "near": 13,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 274.0,
+   "board": {
+    "game": 1,
+    "near": 13,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 277.99,
+   "board": {
+    "game": 1,
+    "near": 13,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 278.0,
+   "board": {
+    "game": 1,
+    "near": 14,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 284.0,
+   "board": {
+    "game": 1,
+    "near": 14,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 289.99,
+   "board": {
+    "game": 1,
+    "near": 14,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 290.0,
+   "board": {
+    "game": 1,
+    "near": 14,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 294.0,
+   "board": {
+    "game": 1,
+    "near": 14,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 297.99,
+   "board": {
+    "game": 1,
+    "near": 14,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 298.0,
+   "board": {
+    "game": 1,
+    "near": 15,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 304.0,
+   "board": {
+    "game": 1,
+    "near": 15,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 309.99,
+   "board": {
+    "game": 1,
+    "near": 15,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 310.0,
+   "board": {
+    "game": 1,
+    "near": 15,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 314.0,
+   "board": {
+    "game": 1,
+    "near": 15,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 317.99,
+   "board": {
+    "game": 1,
+    "near": 15,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 318.0,
+   "board": {
+    "game": 1,
+    "near": 16,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 324.0,
+   "board": {
+    "game": 1,
+    "near": 16,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 329.99,
+   "board": {
+    "game": 1,
+    "near": 16,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 330.0,
+   "board": {
+    "game": 1,
+    "near": 16,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 334.0,
+   "board": {
+    "game": 1,
+    "near": 16,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 337.99,
+   "board": {
+    "game": 1,
+    "near": 16,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 338.0,
+   "board": {
+    "game": 1,
+    "near": 17,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 344.0,
+   "board": {
+    "game": 1,
+    "near": 17,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 349.99,
+   "board": {
+    "game": 1,
+    "near": 17,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 350.0,
+   "board": {
+    "game": 1,
+    "near": 17,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 354.0,
+   "board": {
+    "game": 1,
+    "near": 17,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 357.99,
+   "board": {
+    "game": 1,
+    "near": 17,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 358.0,
+   "board": {
+    "game": 1,
+    "near": 18,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 364.0,
+   "board": {
+    "game": 1,
+    "near": 18,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 369.99,
+   "board": {
+    "game": 1,
+    "near": 18,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 370.0,
+   "board": {
+    "game": 1,
+    "near": 18,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 374.0,
+   "board": {
+    "game": 1,
+    "near": 18,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 377.99,
+   "board": {
+    "game": 1,
+    "near": 18,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 378.0,
+   "board": {
+    "game": 1,
+    "near": 19,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 384.0,
+   "board": {
+    "game": 1,
+    "near": 19,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 389.99,
+   "board": {
+    "game": 1,
+    "near": 19,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 390.0,
+   "board": {
+    "game": 1,
+    "near": 19,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 394.0,
+   "board": {
+    "game": 1,
+    "near": 19,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 397.99,
+   "board": {
+    "game": 1,
+    "near": 19,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 398.0,
+   "board": {
+    "game": 1,
+    "near": 20,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 404.0,
+   "board": {
+    "game": 1,
+    "near": 20,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 409.99,
+   "board": {
+    "game": 1,
+    "near": 20,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 410.0,
+   "board": {
+    "game": 1,
+    "near": 20,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 414.0,
+   "board": {
+    "game": 1,
+    "near": 20,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 417.99,
+   "board": {
+    "game": 1,
+    "near": 20,
+    "far": 0,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 418.0,
+   "board": {
+    "game": 1,
+    "near": 20,
+    "far": 1,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "far",
+    "over": false
+   }
+  },
+  {
+   "t": 424.0,
+   "board": {
+    "game": 1,
+    "near": 20,
+    "far": 1,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "far",
+    "over": false
+   }
+  },
+  {
+   "t": 429.99,
+   "board": {
+    "game": 1,
+    "near": 20,
+    "far": 1,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "far",
+    "over": false
+   }
+  },
+  {
+   "t": 430.0,
+   "board": {
+    "game": 1,
+    "near": 20,
+    "far": 1,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "far",
+    "over": false
+   }
+  },
+  {
+   "t": 434.0,
+   "board": {
+    "game": 1,
+    "near": 20,
+    "far": 1,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "far",
+    "over": false
+   }
+  },
+  {
+   "t": 437.99,
+   "board": {
+    "game": 1,
+    "near": 20,
+    "far": 1,
+    "games_near": 0,
+    "games_far": 0,
+    "server": "far",
+    "over": false
+   }
+  },
+  {
+   "t": 438.0,
+   "board": {
+    "game": 1,
+    "near": 21,
+    "far": 1,
+    "games_near": 1,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 444.0,
+   "board": {
+    "game": 1,
+    "near": 21,
+    "far": 1,
+    "games_near": 1,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 449.99,
+   "board": {
+    "game": 1,
+    "near": 21,
+    "far": 1,
+    "games_near": 1,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 450.0,
+   "board": {
+    "game": 2,
+    "near": 0,
+    "far": 0,
+    "games_near": 1,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 454.0,
+   "board": {
+    "game": 2,
+    "near": 0,
+    "far": 0,
+    "games_near": 1,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 457.99,
+   "board": {
+    "game": 2,
+    "near": 0,
+    "far": 0,
+    "games_near": 1,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 458.0,
+   "board": {
+    "game": 2,
+    "near": 0,
+    "far": 1,
+    "games_near": 1,
+    "games_far": 0,
+    "server": "far",
+    "over": false
+   }
+  },
+  {
+   "t": 464.0,
+   "board": {
+    "game": 2,
+    "near": 0,
+    "far": 1,
+    "games_near": 1,
+    "games_far": 0,
+    "server": "far",
+    "over": false
+   }
+  },
+  {
+   "t": 469.99,
+   "board": {
+    "game": 2,
+    "near": 0,
+    "far": 1,
+    "games_near": 1,
+    "games_far": 0,
+    "server": "far",
+    "over": false
+   }
+  },
+  {
+   "t": 470.0,
+   "board": {
+    "game": 2,
+    "near": 0,
+    "far": 1,
+    "games_near": 1,
+    "games_far": 0,
+    "server": "far",
+    "over": false
+   }
+  },
+  {
+   "t": 474.0,
+   "board": {
+    "game": 2,
+    "near": 0,
+    "far": 1,
+    "games_near": 1,
+    "games_far": 0,
+    "server": "far",
+    "over": false
+   }
+  },
+  {
+   "t": 477.99,
+   "board": {
+    "game": 2,
+    "near": 0,
+    "far": 1,
+    "games_near": 1,
+    "games_far": 0,
+    "server": "far",
+    "over": false
+   }
+  },
+  {
+   "t": 478.0,
+   "board": {
+    "game": 2,
+    "near": 0,
+    "far": 1,
+    "games_near": 1,
+    "games_far": 0,
+    "server": "far",
+    "over": false
+   }
+  },
+  {
+   "t": 484.0,
+   "board": {
+    "game": 2,
+    "near": 0,
+    "far": 1,
+    "games_near": 1,
+    "games_far": 0,
+    "server": "far",
+    "over": false
+   }
+  },
+  {
+   "t": 489.99,
+   "board": {
+    "game": 2,
+    "near": 0,
+    "far": 1,
+    "games_near": 1,
+    "games_far": 0,
+    "server": "far",
+    "over": false
+   }
+  },
+  {
+   "t": 490.0,
+   "board": {
+    "game": 2,
+    "near": 0,
+    "far": 1,
+    "games_near": 1,
+    "games_far": 0,
+    "server": "far",
+    "over": false
+   }
+  },
+  {
+   "t": 494.0,
+   "board": {
+    "game": 2,
+    "near": 0,
+    "far": 1,
+    "games_near": 1,
+    "games_far": 0,
+    "server": "far",
+    "over": false
+   }
+  },
+  {
+   "t": 497.99,
+   "board": {
+    "game": 2,
+    "near": 0,
+    "far": 1,
+    "games_near": 1,
+    "games_far": 0,
+    "server": "far",
+    "over": false
+   }
+  },
+  {
+   "t": 498.0,
+   "board": {
+    "game": 2,
+    "near": 1,
+    "far": 1,
+    "games_near": 1,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 504.0,
+   "board": {
+    "game": 2,
+    "near": 1,
+    "far": 1,
+    "games_near": 1,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 529.99,
+   "board": {
+    "game": 2,
+    "near": 1,
+    "far": 1,
+    "games_near": 1,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 530.0,
+   "board": {
+    "game": 2,
+    "near": 1,
+    "far": 2,
+    "games_near": 1,
+    "games_far": 0,
+    "server": "far",
+    "over": false
+   }
+  },
+  {
+   "t": 534.0,
+   "board": {
+    "game": 2,
+    "near": 1,
+    "far": 2,
+    "games_near": 1,
+    "games_far": 0,
+    "server": "far",
+    "over": false
+   }
+  },
+  {
+   "t": 537.99,
+   "board": {
+    "game": 2,
+    "near": 1,
+    "far": 2,
+    "games_near": 1,
+    "games_far": 0,
+    "server": "far",
+    "over": false
+   }
+  },
+  {
+   "t": 538.0,
+   "board": {
+    "game": 2,
+    "near": 2,
+    "far": 2,
+    "games_near": 1,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 544.0,
+   "board": {
+    "game": 2,
+    "near": 2,
+    "far": 2,
+    "games_near": 1,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  },
+  {
+   "t": 1038.0,
+   "board": {
+    "game": 2,
+    "near": 2,
+    "far": 2,
+    "games_near": 1,
+    "games_far": 0,
+    "server": "near",
+    "over": false
+   }
+  }
+ ]
+}

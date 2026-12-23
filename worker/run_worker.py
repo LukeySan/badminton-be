@@ -1,7 +1,7 @@
 """
-Worker loop: takes queued jobs from the database: reel exports (rendered with
-ffmpeg, worker/reel_export.py) first, because they are short, then videos (rally
-analysis). On macOS, put FriBiDi on the library path first (Thai text overlays need
+Worker loop: takes queued jobs from the database, shortest kind first: evidence jobs
+(serve reads for automatic scoring, worker/evidence_job.py: seconds), reel exports
+(rendered with ffmpeg, worker/reel_export.py), then videos (rally analysis). On macOS, put FriBiDi on the library path first (Thai text overlays need
 it, see worker/caption_image.py; the worker won't start without it):
 
     export DYLD_FALLBACK_LIBRARY_PATH=/opt/homebrew/lib:/usr/local/lib:/usr/lib
@@ -38,7 +38,14 @@ from sqlmodel import Session
 from app import crud, thumbnails, trajectory
 from app.core.config import settings
 from app.core.db import engine as default_engine
-from app.models import EXPORT_SIZES, ExportFailureReason, FailureReason, Video
+from app.scoring import scoreboard
+from app.models import (
+    EXPORT_SIZES,
+    EvidenceFailureReason,
+    ExportFailureReason,
+    FailureReason,
+    Video,
+)
 
 WORKER_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(WORKER_DIR))  # for `import pipeline`, `import job_errors`
@@ -48,6 +55,7 @@ import reel_export  # noqa: E402
 from job_errors import (  # noqa: E402
     CourtNotVisible,
     PipelineError,
+    PoseModelMissing,
     SourceUnreadable,
     VideoUnreadable,
 )
@@ -88,6 +96,49 @@ def failure_reason(e: Exception) -> FailureReason:
         if isinstance(e, error_type):
             return reason
     return FailureReason.UNKNOWN
+
+
+def evidence_failure_reason(e: Exception) -> EvidenceFailureReason:
+    if isinstance(e, PoseModelMissing):
+        return EvidenceFailureReason.POSE_MODEL_MISSING
+    if isinstance(e, VideoUnreadable):
+        return EvidenceFailureReason.VIDEO_UNREADABLE
+    return EvidenceFailureReason.UNKNOWN
+
+
+class EvidenceResult(TypedDict):
+    """What an evidence computer returns (evidence_job.compute_evidence)."""
+
+    version: str
+    evidence: dict[int, dict[str, Any]]  # rally id -> its evidence
+
+
+# (original video, corner fractions, all rallies [(id, start, end)], ids to compute,
+#  trajectory {fps, visible, x, y} or None, on_progress(0-1), log(line))
+EvidenceComputer = Callable[
+    [Path, list[list[float]], list[tuple[int, float, float]], list[int],
+     dict[str, Any] | None, Callable[[float], None], Callable[[str], None]],
+    EvidenceResult,
+]  # fmt: skip
+
+
+def compute_evidence(
+    video_path: Path,
+    corners: list[list[float]],
+    rallies: list[tuple[int, float, float]],
+    targets: list[int],
+    track: dict[str, Any] | None,
+    on_progress: Callable[[float], None],
+    log: Callable[[str], None],
+) -> EvidenceResult:
+    # Imported here: onnxruntime/OpenCV load only when there's an evidence job, and
+    # the loop's tests run with a fake computer without them.
+    from evidence_job import compute_evidence as compute
+
+    result: EvidenceResult = compute(
+        str(video_path), corners, rallies, targets, track, on_progress, log
+    )
+    return result
 
 
 def export_failure_reason(e: Exception) -> ExportFailureReason:
@@ -324,6 +375,7 @@ class Heartbeat(threading.Thread):
 
 def rescue_stale_jobs(session: Session, stale_after: timedelta) -> None:
     for kind, rescue in (
+        ("evidence jobs", crud.requeue_stale_evidence_jobs),
         ("exports", crud.requeue_stale_exports),
         ("videos", crud.requeue_stale_videos),
     ):
@@ -344,6 +396,9 @@ def claim_export(session: Session, worker_name: str) -> ExportJob | None:
     assert export.claim_id is not None
     video = session.get(Video, export.video_id)
     assert video is not None  # exports go with their video (database cascade)
+    # Score overlays get their numbers now, from the video's current score: a
+    # re-export (or a retry) shows corrected scores without a new snapshot
+    steps = crud.scoreboard_steps(session=session, video_id=export.video_id)
     return ExportJob(
         id=export.id,
         video_id=export.video_id,
@@ -351,7 +406,7 @@ def claim_export(session: Session, worker_name: str) -> ExportJob | None:
         title=export.title,
         format=export.format,
         quality=export.quality,
-        snapshot=export.snapshot,
+        snapshot=scoreboard.resolve_score_overlays(export.snapshot, steps),
         source=settings.STORAGE_DIR / video.storage_path,
         attempts=export.attempts,
     )
@@ -364,15 +419,20 @@ def process_one(
     heartbeat_seconds: float = HEARTBEAT_SECONDS,
     stale_after: timedelta = STALE_AFTER,
     renderer: ExportRenderer = render_export,
+    evidence_computer: EvidenceComputer = compute_evidence,
 ) -> bool:
-    """Rescue stale jobs, then claim and process one job: an export if one is
-    queued (they take seconds to minutes), else a video.
-    Returns False if there was nothing to do.
+    """Rescue stale jobs, then claim and process one job: an evidence job if one is
+    queued (seconds; someone is waiting for their score), else an export (seconds to
+    minutes), else a video. Returns False if there was nothing to do.
 
     Logs one line per phase: claimed, prepared, tracking N%, detecting rallies,
     then done / failed (with the reason) / lost / stopped."""
     with Session(engine) as session:
         rescue_stale_jobs(session, stale_after)
+        task = crud.claim_next_evidence_job(session=session, claimed_by=worker_name)
+    if task is not None:
+        return run_evidence(task, evidence_computer, engine, heartbeat_seconds)
+    with Session(engine) as session:
         export = claim_export(session, worker_name)
     if export is not None:
         return run_export(export, renderer, engine, heartbeat_seconds)
@@ -463,6 +523,98 @@ def process_one(
         )
     else:
         log.warning("lost: results discarded, another worker has this job now")
+    return True
+
+
+def run_evidence(
+    task: crud.EvidenceTask,
+    computer: EvidenceComputer,
+    engine: Engine,
+    heartbeat_seconds: float,
+) -> bool:
+    """Read the serves of the rallies that need it and save them; the backend
+    re-decodes the score in the same transaction. Like the other jobs: a failure
+    fails this job only (the score then shows without those serves)."""
+    log = JobLog(task.video_id)
+    log.info(
+        f"claimed evidence job: {len(task.targets)} of {len(task.rallies)} rallies, "
+        f"attempt {task.attempts}/{crud.MAX_ATTEMPTS}"
+    )
+    with Session(engine) as session:
+        video = session.get(Video, task.video_id)
+        assert video is not None  # jobs go with their video (database cascade)
+        source = settings.STORAGE_DIR / video.storage_path
+        corners = video.court_corners
+    loaded = trajectory.load_trajectory(task.video_id)
+    track = None
+    if loaded is not None:
+        track = {"fps": loaded.fps, "visible": loaded.visible, "x": loaded.x,
+                 "y": loaded.y}  # fmt: skip
+    heartbeat = Heartbeat(
+        engine,
+        lambda session, progress: crud.heartbeat_evidence_job(
+            session=session, job_id=task.id, claim_id=task.claim_id, progress=progress
+        ),
+        heartbeat_seconds,
+        log,
+        label="reading serves",
+    )
+    heartbeat.start()
+    started = time.monotonic()
+    try:
+        if corners is None:
+            raise ValueError("The video has no court corners")
+        result: EvidenceResult = {"version": "", "evidence": {}}
+        if task.targets:
+            result = computer(
+                source, corners, task.rallies, task.targets, track,
+                heartbeat.on_progress, log.info,
+            )  # fmt: skip
+        heartbeat.stop()
+        with Session(engine) as session:
+            saved = crud.finish_evidence_job(
+                session=session,
+                job_id=task.id,
+                claim_id=task.claim_id,
+                version=result["version"],
+                evidence=result["evidence"],
+            )
+    except JobLost:
+        heartbeat.stop()
+        log.warning("lost: another worker has this evidence job now; stopped")
+        return True
+    except KeyboardInterrupt:
+        heartbeat.stop()
+        with Session(engine) as session:
+            crud.release_evidence_job(
+                session=session, job_id=task.id, claim_id=task.claim_id
+            )
+        log.info("stopped (Ctrl+C); back in the queue")
+        raise
+    except Exception as e:
+        heartbeat.stop()
+        reason = evidence_failure_reason(e)
+        record_failure(
+            engine,
+            e,
+            log,
+            reason,
+            lambda session, details: crud.fail_evidence_job(
+                session=session,
+                job_id=task.id,
+                claim_id=task.claim_id,
+                reason=reason,
+                error=details,
+            ),
+        )
+        return True
+    if saved:
+        log.info(
+            f"done: serves read for {len(result['evidence'])} rallies in "
+            f"{fmt_duration(time.monotonic() - started)}"
+        )
+    else:
+        log.warning("lost: evidence discarded, another worker has this job now")
     return True
 
 
@@ -594,7 +746,16 @@ def main() -> None:
     preload(detector)
     # Import the whole pipeline now too, not on the first job: otherwise a worker
     # started before a branch switch runs its old loop with the new pipeline.
+    import evidence_job  # noqa: F401
     import pipeline  # noqa: F401
+    from poses import RTMO_FILE
+
+    if not Path(RTMO_FILE).exists():
+        logger.warning(
+            "No pose model (%s): evidence jobs for automatic scoring will fail. "
+            "See worker/ckpts/README.md.",
+            RTMO_FILE,
+        )
 
     def processor(
         video_path: Path,
@@ -637,6 +798,7 @@ def serve_forever(
     engine: Engine = default_engine,
     heartbeat_seconds: float = HEARTBEAT_SECONDS,
     renderer: ExportRenderer = render_export,
+    evidence_computer: EvidenceComputer = compute_evidence,
     wait: Callable[[float], None] = time.sleep,
 ) -> None:
     """Process jobs until Ctrl+C (or one job with once=True). Nothing a job does
@@ -653,6 +815,7 @@ def serve_forever(
                     heartbeat_seconds=heartbeat_seconds,
                     stale_after=stale_after,
                     renderer=renderer,
+                    evidence_computer=evidence_computer,
                 )
             except OperationalError as e:
                 logger.error("Database unavailable (%s); retrying", e.orig)

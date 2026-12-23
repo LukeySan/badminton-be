@@ -21,3 +21,7 @@ class CourtNotVisible(PipelineError):
 
 class SourceUnreadable(PipelineError):
     """Exports: the original upload is missing or ffprobe can't read it."""
+
+
+class PoseModelMissing(PipelineError):
+    """Evidence jobs: the RTMO model file isn't on this worker (worker/ckpts/README.md)."""

@@ -108,6 +108,13 @@ def overlay(id: str, start: float, end: float, **kw: Any) -> dict[str, Any]:
             "size": kw.pop("size", 0.06), **kw}  # fmt: skip
 
 
+def score(id: str, start: float, end: float, **kw: Any) -> dict[str, Any]:
+    """A score overlay (the scoreboard) as stored."""
+    return {"id": id, "type": "score", "start": start, "end": end,
+            "x": kw.pop("x", 0.2), "y": kw.pop("y", 0.12), "size": kw.pop("size", 0.06),
+            **kw}  # fmt: skip
+
+
 CreateFn = Callable[..., dict[str, Any]]
 
 
@@ -525,8 +532,11 @@ def many(n: int, length: float = 0.5) -> list[dict[str, Any]]:
         pytest.param({"overlays": [overlay("x" * (OVERLAY_ID_MAX_LENGTH + 1), 1, 2)]}, ["overlays", 0, "text", "id"], id="overlay-id-too-long"),
         pytest.param({"overlays": [overlay(f"o{i}", 1, 2) for i in range(MAX_OVERLAYS + 1)]}, ["overlays"], id="over-20-overlays"),
         pytest.param({"overlays": [{**overlay("o", 1, 2), "color": "red"}]}, ["overlays", 0, "text", "color"], id="unknown-overlay-field"),
-        # "score" is reserved for later, not accepted yet
-        pytest.param({"overlays": [{**overlay("o", 1, 2), "type": "score"}]}, ["overlays", 0], id="score-not-yet"),
+        # Score overlays: no text, and one scoreboard (parts can't overlap in time)
+        pytest.param({"overlays": [{**overlay("o", 1, 2), "type": "score"}]}, ["overlays", 0, "score", "text"], id="score-has-no-text"),
+        pytest.param({"overlays": [score("a", 1, 3), score("b", 2.9, 5)]}, ["overlays"], id="score-parts-overlap"),
+        pytest.param({"overlays": [score("a", 1, 3, size=0.2)]}, ["overlays", 0, "score", "size"], id="score-size-too-big"),
+        pytest.param({"overlays": [{**overlay("o", 1, 2), "type": "board"}]}, ["overlays", 0], id="unknown-type"),
         pytest.param({"overlays": [{k: v for k, v in overlay("o", 1, 2).items() if k != "type"}]}, ["overlays", 0], id="type-required"),
         pytest.param({"captions": [{"text": "x", "start": 1, "end": 2}]}, ["captions"], id="v5-captions"),
         pytest.param({"format": "1:1"}, ["format"], id="bad-format"),
@@ -665,3 +675,30 @@ def test_reel_rows_store_plain_json(
     row = db.exec(select(Reel).where(col(Reel.video_id) == video[0])).one()
     assert row.edit["version"] == 6
     assert row.edit["segments"][2]["slow_mo"] is True
+
+
+def test_score_overlay_parts_are_saved(
+    client: TestClient,
+    video: tuple[uuid.UUID, list[int]],
+    normal_user_token_headers: dict[str, str],
+) -> None:
+    """One scoreboard cut into parts (touching is fine), next to text overlays that
+    may overlap it; stored and returned as sent, in list order."""
+    overlays = [score("s1", 0, 4), overlay("t", 1, 6), score("s2", 4, 8.5, x=0.8)]
+    edit = {"segments": [seg("a", 10, 20)], "overlays": overlays}
+    r = client.put(
+        f"{API}/videos/{video[0]}/reel",
+        headers=normal_user_token_headers,
+        json={"title": "x", "edit": edit},
+    )
+    assert r.status_code == 201, r.text
+    assert r.json()["edit"]["overlays"] == overlays
+    # Clamped to the reel's length like any overlay
+    r = client.put(
+        f"{API}/videos/{video[0]}/reel",
+        headers=normal_user_token_headers,
+        json={"title": "x", "updated_at": r.json()["updated_at"],
+              "edit": {**edit, "segments": [seg("a", 10, 16)]}},
+    )  # fmt: skip
+    assert r.status_code == 200
+    assert r.json()["edit"]["overlays"][2] == score("s2", 4, 6, x=0.8)
