@@ -210,16 +210,21 @@ def update_video(
     match's first and last rally (warm-up before / practice after don't count).
     Only the fields sent change. Turning track_score on for a processed video starts
     reading the serves (a short worker job); setting the first and last rally makes
-    the score available (GET /videos/{id}/score).
+    the score available (GET /videos/{id}/score). `review_changes`: what the change
+    did to the review queue and the score (e.g. new final scores moved game 2).
     """
     get_video_for_user(session, current_user, id)
     try:
-        video = crud.update_video_match(session=session, video_id=id, update=body)
+        video, moved = crud.update_video_match(
+            session=session, video_id=id, update=body
+        )
     except crud.ScoreRefused as e:
         if e.code is not None:
             raise CodedHTTPException(e.status_code, e.code, e.detail)
         raise HTTPException(status_code=e.status_code, detail=e.detail)
-    return crud.get_video_public(session=session, video=video)
+    out = crud.get_video_public(session=session, video=video)
+    out.review_changes = moved
+    return out
 
 
 @router.delete(

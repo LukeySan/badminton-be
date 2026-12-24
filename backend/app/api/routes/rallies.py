@@ -1,8 +1,9 @@
 """
 Rally corrections: the user fixes what the detector found. Every change is logged in
 the `correction` table next to the detector's original bounds (training labels).
-Each endpoint returns a RallyChange: what was added/updated/deleted and the
-renumbered list. Reels aren't changed: their segments are times in the video (a
+Each endpoint returns a RallyChange: what was added/updated/deleted, the
+renumbered list, and review_changes: what the fix did to the review queue and the
+score ("Removing rally 23 changed the score: game 2 shifted by 1 point..."). Reels aren't changed: their segments are times in the video (a
 deleted rally's segments keep playing; their rally_id label reads as null).
 
 Not allowed while the video is queued or processing (re-analysis replaces all
@@ -17,6 +18,7 @@ from fastapi import APIRouter, HTTPException
 
 from app import crud
 from app.api.deps import CurrentUser, SessionDep
+from app.api.errors import CodedHTTPException
 from app.api.routes.videos import get_video_for_user
 from app.models import RallyChange, RallyMerge, RallySplit, RallyTimes
 
@@ -36,7 +38,13 @@ def run(correction: Callable[[], RallyChange]) -> RallyChange:
     try:
         return correction()
     except crud.CorrectionRefused as e:
-        raise HTTPException(status_code=e.status_code, detail=e.detail)
+        raise refused(e)
+
+
+def refused(e: crud.CorrectionRefused) -> HTTPException:
+    if e.code is not None:
+        return CodedHTTPException(e.status_code, e.code, e.detail)
+    return HTTPException(status_code=e.status_code, detail=e.detail)
 
 
 @router.post("", response_model=RallyChange, status_code=201, responses=REFUSALS)

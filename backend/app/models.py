@@ -138,6 +138,7 @@ def detector_release(version: str) -> tuple[int, ...] | None:
 MatchType = Literal["singles", "doubles", "unknown"]
 FirstServer = Literal["near", "far", "unknown"]
 Team = Literal["near", "far"]  # a team, named by its side when the match starts
+Side = Literal["near", "far"]  # where someone stands at that moment
 # Where the players may change ends: after game 1, after game 2, at 11 in game 3
 EndChange = Literal["after_game_1", "after_game_2", "game_3_at_11"]
 # "Do you switch ends between games?" (and at 11 in game 3)
@@ -180,6 +181,7 @@ class GameFinalScore(SQLModel):
 
 
 ScoreStatus = Literal["off", "needs_bounds", "needs_check", "ready"]
+MIN_RALLY_SECONDS = 0.1  # shortest rally (or part of a split) a user can make
 TEAM_NAME_MAX_LENGTH = 60
 
 
@@ -299,6 +301,176 @@ class Video(SQLModel, table=True):
     )
 
 
+# ---------------------------------------------------------------------------
+# Review queue: everything the app wasn't sure about, in one list (app/review.py)
+# ---------------------------------------------------------------------------
+
+ReviewKind = Literal[
+    "maybe_rally", "missed_rally", "winner", "end_switch", "last_point", "final_scores"
+]
+ReviewAnswerValue = Literal[
+    "real", "not_a_rally", "not_a_point", "add", "point", "no", "near", "far", "yes",
+    "clear",
+]  # fmt: skip
+SuggestionSource = Literal["detector", "serve_setup"]
+SuggestionStatus = Literal["open", "added", "dismissed"]
+
+
+class TimeWindow(BaseModel):
+    """A stretch of the video in seconds: {"from": 300.0, "to": 324.0}."""
+
+    model_config = ConfigDict(populate_by_name=True)
+    from_: float = PydanticField(alias="from")
+    to: float
+
+
+class ReviewOption(SQLModel):
+    value: ReviewAnswerValue = Field(description="What to send as `answer`")
+    label: str = Field(description='Button text, e.g. "Real point" or a team name')
+    sub: str | None = Field(
+        default=None, description='Second line, e.g. "Keep it" or "Near side now"'
+    )
+    needs_times: bool = Field(
+        default=False,
+        description="add: send the rally the user marked as start and end (seconds; "
+        "they may go beyond the clip)",
+    )
+
+
+class ReviewItem(SQLModel):
+    id: str = Field(
+        description="Stable while the item is open, e.g. maybe_rally:12, "
+        "missed_rally:s4 (a suggestion), missed_rally:gap13 (the gap before rally "
+        "13), winner:31, end_switch:after_game_1, last_point:71, final_scores"
+    )
+    kind: ReviewKind
+    at: float | None = Field(
+        description="Match time it's about (the queue's order); null for final_scores, "
+        "which comes first"
+    )
+    rally_id: int | None = Field(
+        description="The rally it's about; end_switch: the first rally after the "
+        "change; missed_rally: null"
+    )
+    rally_number: int | None
+    previous_rally_id: int | None = Field(
+        default=None, description="missed_rally: the rally before the gap"
+    )
+    next_rally_id: int | None = Field(
+        default=None, description="missed_rally: the rally after the gap"
+    )
+    suggestion_id: int | None = Field(
+        default=None, description="missed_rally from a stored suggestion"
+    )
+    start: float | None = Field(
+        default=None,
+        description="maybe_rally: the rally; missed_rally: the suggested rally (null "
+        "when only the score says a point is missing: mark it from `region`)",
+    )
+    end: float | None = None
+    clip: TimeWindow = Field(description="The stretch to play")
+    region: TimeWindow = Field(
+        description="The part of the clip it's about: the whole maybe rally, the "
+        "serve moment of a missed rally, the end of a rally for its winner, the first "
+        "serve after an end change"
+    )
+    question: str = Field(description='e.g. "Was this a real point?"')
+    reason: str = Field(description="One line: why we ask")
+    options: list[ReviewOption] = Field(description="The answers, first = most likely")
+    probability: float | None = Field(
+        default=None,
+        description="maybe_rally: P(not a point / not a rally); missed_rally: P(a "
+        "missed point) or the detector's P(rally); winner: P(the decoded winner); "
+        "end_switch: P(they switched)",
+    )
+    team_sides: dict[Team, Side] | None = Field(
+        default=None,
+        description="Scoring items: where each team stands during the rally asked about",
+    )
+    change: EndChange | None = Field(default=None, description="end_switch only")
+
+
+class ScoreShift(SQLModel):
+    """The score after rallies moved: from this rally on, in this game."""
+
+    game: int
+    rally_id: int = Field(description="First rally whose score changed")
+    rally_number: int
+    points: int | None = Field(
+        description="Points added (+) or taken away (-) in the game from here on; 0: "
+        "the same number, but points went to the other team; null: the game starts "
+        "at a different rally now"
+    )
+
+
+class ReviewChanges(SQLModel):
+    """What an edit changed in the review queue and the score: for a notice like
+    "Removing rally 23 changed the score" with "Review 2" / "Ignore"."""
+
+    items: list[ReviewItem] = Field(
+        description="Review items that are new or whose evidence changed (ignore them "
+        "with POST /videos/{id}/review/ignore)"
+    )
+    score: list[ScoreShift] = Field(description="Per game: where the score moved")
+    summary: list[str] = Field(
+        description='Short lines, e.g. "Game 2 shifted by 1 point from rally 24 on"'
+    )
+
+
+class ReviewQueue(SQLModel):
+    data: list[ReviewItem] = Field(description="In match time order")
+    count: int
+    more_count: int = Field(
+        default=0,
+        description="Possibly missed rallies with weaker evidence, NOT in data/count: "
+        "GET /videos/{id}/review/more (the Possibly missed filter's \"Show more "
+        'possibilities")',
+    )
+    changes: ReviewChanges | None = Field(
+        default=None, description="Answers: what the answer changed (null for reads)"
+    )
+
+
+class ReviewMore(SQLModel):
+    data: list[ReviewItem] = Field(
+        description="missed_rally items not in the queue, strongest evidence first"
+    )
+    count: int
+
+
+class ReviewAnswerIn(SQLModel):
+    """One of the item's options' `value`. add (missed_rally): start and end of the
+    rally the user marked; point (missed_rally, scored matches): a point was played
+    there but it gets no chapter, with its winner if known."""
+
+    answer: ReviewAnswerValue
+    start: float | None = Field(default=None, ge=0)
+    end: float | None = Field(default=None, ge=0)
+    winner: Team | None = Field(default=None, description="point only")
+
+    @model_validator(mode="after")
+    def check_times(self) -> Self:
+        if (self.start is None) != (self.end is None):
+            raise ValueError("send both start and end")
+        if (self.start is not None) != (self.answer == "add"):
+            raise ValueError("start and end go with add, and only with it")
+        if (
+            self.start is not None
+            and self.end is not None
+            and self.end - self.start < MIN_RALLY_SECONDS
+        ):
+            raise ValueError(f"end must be at least {MIN_RALLY_SECONDS} s after start")
+        if self.winner is not None and self.answer != "point":
+            raise ValueError("winner only goes with point")
+        return self
+
+
+class ReviewIgnore(SQLModel):
+    item_ids: list[str] = Field(
+        min_length=1, max_length=100, description="Items of a change notice"
+    )
+
+
 class VideoPublic(SQLModel):
     id: uuid.UUID
     owner_id: uuid.UUID
@@ -351,6 +523,10 @@ class VideoPublic(SQLModel):
     play_seconds: float = Field(
         description="Total rally time in seconds (sum of rally durations): "
         "the match without the breaks"
+    )
+    review_changes: ReviewChanges | None = Field(
+        default=None,
+        description="PATCH only: what the change did to the review queue and score",
     )
 
     @computed_field  # type: ignore[prop-decorator]
@@ -446,8 +622,6 @@ class RalliesPublic(SQLModel):
 
 # Rally corrections ----------------------------------------------------------
 
-MIN_RALLY_SECONDS = 0.1  # shortest rally (or part of a split) a user can make
-
 CorrectionAction = Literal[
     "add", "edit", "delete", "split", "merge", "confirm", "unconfirm"
 ]
@@ -517,6 +691,9 @@ class RallyChange(SQLModel):
     rallies: list[RallyPublic] = Field(
         description="All the video's rallies after the change, numbered in time order"
     )
+    review_changes: ReviewChanges | None = Field(
+        default=None, description="What the fix did to the review queue and the score"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -584,6 +761,11 @@ class RallyEvidence(SQLModel, table=True):
     p_far_court_right: float | None = None  # far server's court, camera's view
     setup_windows: int | None = None  # 0-3 windows before the start: players set
     gap_setups: int | None = None  # serve set-ups seen in the gap before it
+    # When each of those set-ups ended (seconds: about when the serve would be);
+    # null for evidence from before serve-pose-2. Become "missed rally" suggestions.
+    gap_setup_times: list[float] | None = Field(
+        default=None, sa_column=Column(JSONB(none_as_null=True))
+    )
     q_near_landing: float | None = None  # P(near side won) from the landing (raw)
     landing: str | None = Field(default=None, max_length=10)  # clear|unclear|none
     near_front: dict[str, Any] | None = Field(
@@ -594,12 +776,66 @@ class RallyEvidence(SQLModel, table=True):
     )
 
 
+class RallySuggestion(SQLModel, table=True):
+    """A rally the app thinks it may have missed: a v1.1 candidate the classifier hid
+    (source detector, p < 0.2), or players set up for a serve in a gap without a
+    rally (source serve_setup, from the evidence job). Shown in the review queue
+    while open. The answer stays as a training label: added (with the user's marked
+    times; the Correction log has the add too) or dismissed ("not a rally")."""
+
+    __tablename__ = "rally_suggestion"
+    id: int | None = Field(default=None, primary_key=True)
+    video_id: uuid.UUID = Field(
+        foreign_key="video.id", nullable=False, ondelete="CASCADE", index=True
+    )
+    source: str = Field(max_length=20)  # SuggestionSource
+    start: float  # the suggested rally (serve_setup: from the serve moment)
+    end: float
+    reason: str = Field(max_length=200)
+    confidence: float | None = None  # detector: the classifier's P(rally)
+    status: str = Field(default="open", max_length=10)  # SuggestionStatus
+    rally_id: int | None = None  # added: the rally made from it (no FK)
+    marked_start: float | None = None  # added: the times the user marked
+    marked_end: float | None = None
+    user_id: uuid.UUID | None = Field(
+        default=None, foreign_key="user.id", ondelete="SET NULL"
+    )
+    created_at: datetime = Field(
+        default_factory=get_datetime_utc, sa_type=DateTime(timezone=True)
+    )
+    answered_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+
+
+class ReviewMark(SQLModel, table=True):
+    """A review item the user ignored (from a change notice). It stays hidden while
+    its evidence is the same (fingerprint: app/review.py); different evidence brings
+    it back. Cleared when the video is re-analyzed (new rallies, new ids)."""
+
+    __tablename__ = "review_mark"
+    __table_args__ = (
+        Index("uq_review_mark_item", "video_id", "item_id", "fingerprint", unique=True),
+    )
+    id: int | None = Field(default=None, primary_key=True)
+    video_id: uuid.UUID = Field(
+        foreign_key="video.id", nullable=False, ondelete="CASCADE", index=True
+    )
+    item_id: str = Field(max_length=64)
+    fingerprint: str = Field(max_length=255)
+    user_id: uuid.UUID | None = Field(
+        default=None, foreign_key="user.id", ondelete="SET NULL"
+    )
+    created_at: datetime = Field(
+        default_factory=get_datetime_utc, sa_type=DateTime(timezone=True)
+    )
+
+
 class ScoreGap(SQLModel, table=True):
     """The user's answer to "did we miss a point here?" for one gap between rallies:
     missed_point true = a score-only point there (no chapter), with its winner if
     known; false = no point in this gap. Anchored by time (t = the gap's middle when
     answered): it applies to whichever gap contains t, and to none if a rally now
-    covers t (e.g. the user added the missed rally as a chapter)."""
+    covers t (e.g. the user added the missed rally as a chapter). Deleting a rally
+    writes a "no" at its middle too (source deleted)."""
 
     __tablename__ = "score_gap"
     id: int | None = Field(default=None, primary_key=True)
@@ -611,6 +847,11 @@ class ScoreGap(SQLModel, table=True):
     gap_end: float
     missed_point: bool
     winner: str | None = Field(default=None, max_length=4)  # Team
+    # answer: the user's answer; deleted: the user deleted a rally here (a "no" the
+    # decoder re-checks against the serves). Re-analysis removes the deleted ones.
+    source: str = Field(
+        default="answer", max_length=10, sa_column_kwargs={"server_default": "answer"}
+    )
     created_at: datetime = Field(
         default_factory=get_datetime_utc, sa_type=DateTime(timezone=True)
     )
@@ -714,8 +955,6 @@ class EvidenceFailureReason(StrEnum):
 
 # --- Score API models ---------------------------------------------------------
 
-Side = Literal["near", "far"]  # where someone stands at that moment
-
 
 class ScoreState(SQLModel):
     """The score right after a rally (or missed point)."""
@@ -810,6 +1049,10 @@ class ScorePublic(SQLModel):
     evidence_missing: int = Field(
         description="In-match rallies whose serve hasn't been read (yet)"
     )
+    review_changes: ReviewChanges | None = Field(
+        default=None,
+        description="Flipping a point (PUT): what it did to the review queue and score",
+    )
 
 
 ScoreQuestionKind = Literal[
@@ -848,6 +1091,10 @@ class ScoreQuestion(SQLModel):
 class ScoreQuestions(SQLModel):
     data: list[ScoreQuestion]
     count: int
+    review_changes: ReviewChanges | None = Field(
+        default=None,
+        description="Answers (POST): what they did to the review queue and score",
+    )
 
 
 ScoreAnswerValue = Literal["real", "not_a_point", "yes", "no", "near", "far", "clear"]
@@ -912,6 +1159,7 @@ class ErrorCode(StrEnum):
     REEL_CHANGED = "reel_changed"  # stale save: the reel was saved elsewhere
     REEL_MISSING = "reel_missing"  # the video has no reel yet
     THUMBNAILS_MISSING = "thumbnails_missing"  # analyzed before thumbnails existed
+    REVIEW_ITEM_MISSING = "review_item_missing"  # answered or changed meanwhile
 
 
 class ErrorWithCode(SQLModel):

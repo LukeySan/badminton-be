@@ -14,7 +14,7 @@ from sqlalchemy import Engine
 from sqlmodel import Session, col, select, update
 
 from app import crud, trajectory
-from app.models import FailureReason, Rally, Video
+from app.models import FailureReason, Rally, RallySuggestion, Video
 from tests.crud.test_video_jobs import (  # noqa: F401  (empty_videos is a fixture)
     empty_videos,
     fetch,
@@ -691,3 +691,24 @@ def test_sleeping_inside_a_job_doesnt_stop_the_loop(
 
     serve(engine, processor, wait=stop_when_idle())
     assert fetch(engine, video_id).status == "done"
+
+
+def test_hidden_candidates_become_suggestions(db: Session, engine: Engine) -> None:
+    """v1.1's hidden candidates are stored as "possibly missed" suggestions; an older
+    pipeline result without them still works."""
+    video_id = make_video(db)
+
+    def processor(*_: Any) -> run_worker.Detection:
+        result = detection({"start": 1.0, "end": 4.0, "confidence": 0.9})
+        result["suggestions"] = [{"start": 6.0, "end": 8.5, "confidence": 0.12}]
+        return result
+
+    assert run(engine, processor) is True
+    with Session(engine) as session:
+        (s,) = session.exec(
+            select(RallySuggestion).where(col(RallySuggestion.video_id) == video_id)
+        ).all()
+        assert (s.source, s.start, s.end, s.confidence, s.status) == (
+            "detector", 6.0, 8.5, 0.12, "open",
+        )  # fmt: skip
+    assert run_worker.parse_detection(detection({"start": 1.0, "end": 2.0}))[2] == []

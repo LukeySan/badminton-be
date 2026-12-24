@@ -5,7 +5,9 @@ here: crud.redecode_score loads the inputs, calls compute() and stores the resul
 Questions (research experiment 10, round 1; round 2's "who won this rally?" became the
 `unsure` flag on decoded rallies, which the user flips if wrong):
   real_rally    P(not a point) between 0.2 and 0.8: "was this a real point?"
-  missed_point  the decoder put a missed point in a gap, or P(missed point) >= 0.5
+  missed_point  the decoder put a missed point in a gap, or P(missed point) >= 0.5;
+                also where the user deleted a rally (= "no point here", so the score
+                moves) but the serves, decoded without that, still say P >= 0.5
   last_point    the match's last rally: no next serve shows who won it
 Answered questions disappear; every answer re-decodes, so new ones can appear.
 """
@@ -75,6 +77,9 @@ class GapIn:
     t: float
     missed_point: bool
     winner: Team | None = None
+    # From deleting a rally there (missed_point False): the user's "not a point"
+    # holds, but it's re-checked against the serves (a question if they disagree)
+    deleted: bool = False
 
 
 @dataclass(frozen=True)
@@ -204,6 +209,7 @@ def compute(m: MatchIn) -> Computed:
 
     evidence: list[inputs.Evidence | None] = []
     ev_in: list[decoder.DecoderRally] = []
+    unclamped: dict[int, decoder.DecoderRally] = {}  # k -> before a deletion's "no"
     for j in range(lo, hi + 1):
         rally = rallies[j]
         usable = usable_evidence(rallies, j, m.evidence.get(rally.id))
@@ -219,6 +225,8 @@ def compute(m: MatchIn) -> Computed:
         elif rally.counts is not None:
             e["counts"] = rally.counts
         answer = gap_answers.get(j)
+        if answer is not None and answer.deleted:
+            unclamped[j - lo] = e.copy()
         if answer is not None:
             e["p_hidden"] = 1.0 if answer.missed_point else 0.0
             if answer.missed_point and answer.winner is not None:
@@ -239,6 +247,18 @@ def compute(m: MatchIn) -> Computed:
             facts = None
             path, full = _decode(ev_in, start, switches, facts)
     post, hid = full.rallies, full.hidden
+    # Deleted rallies: P(missed point) in their gaps from the serves alone
+    disagree: dict[int, float] = {}
+    if unclamped:
+        free_in = [unclamped.get(k, e) for k, e in enumerate(ev_in)]
+        unforced = decoder.posteriors_full(
+            free_in, start, serve_eps=inputs.SERVE_EPS,
+            switch_prior=inputs.SWITCH_PRIOR, switches=switches, facts=facts,
+        )  # fmt: skip
+        for k in unclamped:
+            p_missed = unforced.hidden[k]["near"] + unforced.hidden[k]["far"]
+            if p_missed >= HOLE_FLAG:
+                disagree[lo + k] = p_missed
     # A yes / no setting the serves contradict strongly: P(switched) per change,
     # decoded without the setting (only the per-change answers)
     contradicted: dict[str, float] = {}
@@ -325,7 +345,7 @@ def compute(m: MatchIn) -> Computed:
         else None
     )
     questions = _questions(
-        m, rallies, lo, hi, path, post, hid, match, gap_answers, evidence
+        m, rallies, lo, hi, path, post, hid, match, gap_answers, evidence, disagree
     ) + _end_change_questions(m, rallies, lo, path, match, end_changes, contradicted)
     if facts_status == "ignored":
         last = rallies[hi]
@@ -443,7 +463,10 @@ def _questions(
     match: decoder.Match,
     gap_answers: dict[int, GapIn],
     evidence: list[inputs.Evidence | None],
+    disagree: dict[int, float],
 ) -> list[ScoreQuestion]:
+    """disagree: gaps of deleted rallies where the serves still say P(missed point)
+    >= HOLE_FLAG (index j -> that P)."""
     end_of_video = m.duration if m.duration is not None else math.inf
     found: list[tuple[float, ScoreQuestion]] = []
     for k, d in enumerate(path):
@@ -461,20 +484,21 @@ def _questions(
                 team_sides=sides,
             )))  # fmt: skip
         p_missed = hid[k]["near"] + hid[k]["far"]
-        if (
-            j > lo
-            and j not in gap_answers
-            and (d.hidden is not None or p_missed >= HOLE_FLAG)
-        ):
+        free = j > lo and j not in gap_answers
+        if free and (d.hidden is not None or p_missed >= HOLE_FLAG) or j in disagree:
             prev = rallies[j - 1]
             ev = evidence[k]
+            reason = (
+                "A rally was removed here, but the serve after it says a point was played"
+                if j in disagree
+                else _missed_reason(rally.start - prev.end,
+                                    ev.gap_setups if ev else None, d.hidden is not None)
+            )  # fmt: skip
             found.append(((prev.end + rally.start) / 2, ScoreQuestion(
                 id=f"missed_point:{rally.id}", kind="missed_point", rally_id=rally.id,
                 rally_number=j + 1, previous_rally_id=prev.id,
-                loop_start=prev.end, loop_end=rally.start,
-                reason=_missed_reason(rally.start - prev.end,
-                                      ev.gap_setups if ev else None, d.hidden is not None),
-                probability=round(p_missed, 4),
+                loop_start=prev.end, loop_end=rally.start, reason=reason,
+                probability=round(disagree.get(j, p_missed), 4),
                 team_sides=_team_sides(match, d.hidden.state if d.hidden else d.state),
             )))  # fmt: skip
     last = rallies[hi]

@@ -15,7 +15,14 @@ from sqlmodel import Session, col, delete, select, update
 
 from app import crud
 from app.core.config import settings
-from app.models import EvidenceJob, Rally, RallyEvidence, ScoreResult, Video
+from app.models import (
+    EvidenceJob,
+    Rally,
+    RallyEvidence,
+    RallySuggestion,
+    ScoreResult,
+    Video,
+)
 from tests.api.routes.test_score import make_video
 from tests.crud.test_video_jobs import (  # noqa: F401  (empty_videos is a fixture)
     empty_videos,
@@ -266,3 +273,99 @@ def test_a_stale_job_is_requeued(db: Session, engine: Engine) -> None:
         )
     assert (requeued, failed) == (1, 0)
     assert jobs(engine, video_id)[0].status == "queued"
+
+
+class SetupComputer(FakeComputer):
+    """FakeComputer that also reports serve set-ups in the gaps before some rallies."""
+
+    times: dict[int, list[float]] = {}
+
+    def __call__(self, *args: Any) -> run_worker.EvidenceResult:
+        result = super().__call__(*args)
+        for rally_id, ts in self.times.items():
+            if rally_id in result["evidence"]:
+                result["evidence"][rally_id]["gap_setup_times"] = ts
+        return result
+
+
+def test_serve_setups_in_gaps_become_suggestions(db: Session, engine: Engine) -> None:
+    """Set-up times in a gap: one suggestion each (from the set-up's end, up to the
+    next rally); the same set-up found again later isn't a second one."""
+    video_id, ids = scored_video(db)
+    # Rally 2 starts at 30: a set-up ending at 21.5 (the gap is 18-30), and rally 3
+    # (50) one ending at 46.5 (only 3.5 s to the rally)
+    computer = SetupComputer()
+    computer.times = {ids[1]: [21.5], ids[2]: [46.5]}
+    assert run(engine, computer) is True
+
+    def suggestions() -> list[tuple[str, float, float]]:
+        with Session(engine) as session:
+            rows = session.exec(
+                select(RallySuggestion)
+                .where(col(RallySuggestion.video_id) == video_id)
+                .order_by(col(RallySuggestion.start))
+            ).all()
+            return [(s.source, s.start, s.end) for s in rows]
+
+    assert suggestions() == [("serve_setup", 21.5, 27.5), ("serve_setup", 46.5, 50.0)]
+    with Session(engine) as session:
+        evidence = session.get(RallyEvidence, ids[1])
+        assert evidence is not None and evidence.gap_setup_times == [21.5]
+
+    # Rally 2 moved: its evidence is read again, the set-up found at 22.0 is the same
+    with Session(engine) as session:
+        crud.edit_rally(session=session, video_id=video_id, user_id=_owner(session),
+                        rally_id=ids[1], start=30.5, end=38.0)  # fmt: skip
+    computer.times = {ids[1]: [22.0]}
+    assert run(engine, computer) is True
+    assert len(suggestions()) == 2
+
+
+def _owner(session: Session) -> uuid.UUID:
+    user = crud.get_user_by_email(session=session, email=settings.FIRST_SUPERUSER)
+    assert user is not None
+    return user.id
+
+
+def test_every_doubles_video_gets_the_serve_pass_singles_none(
+    db: Session, engine: Engine
+) -> None:
+    """Score tracking off: the serve-window pass still runs for a doubles video, and
+    its set-ups with room for a rally are in the review queue (score stays off).
+    Singles / unknown: no pass; a doubles video switched to singles keeps its
+    set-ups only in /more."""
+    video_id, ids = make_video(db, evidence=False, track_score=False,
+                               owner_email=settings.FIRST_SUPERUSER)  # fmt: skip
+    singles_id, _ = make_video(db, evidence=False, track_score=False,
+                               match_type="singles", owner_email=settings.FIRST_SUPERUSER)  # fmt: skip
+    unknown_id, _ = make_video(db, evidence=False, track_score=False,
+                               match_type="unknown", owner_email=settings.FIRST_SUPERUSER)  # fmt: skip
+    for vid in (video_id, singles_id, unknown_id):
+        video = db.get(Video, vid)
+        assert video
+        crud.redecode_score(session=db, video=video)
+    db.commit()
+    assert [len(jobs(engine, v)) for v in (video_id, singles_id, unknown_id)] == [
+        1, 0, 0,
+    ]  # fmt: skip
+
+    computer = SetupComputer()
+    computer.times = {ids[1]: [21.5], ids[2]: [46.5]}  # 8.5 s / 3.5 s before rallies
+    assert run(engine, computer) is True
+    assert computer.calls[0]["targets"] == ids  # every rally, no match bounds needed
+    with Session(engine) as session:
+        video = session.get(Video, video_id)
+        assert video and video.score_status == "off"
+        queue = crud.get_review(session=session, video_id=video_id)
+        assert [(i.kind, i.start) for i in queue.data] == [("missed_rally", 21.5)]
+        assert queue.more_count == 1
+
+    # Switched to singles: the set-ups aren't trusted, so they're only in /more
+    with Session(engine) as session:
+        session.exec(
+            update(Video).where(col(Video.id) == video_id).values(match_type="singles")
+        )
+        session.commit()
+        assert crud.get_review(session=session, video_id=video_id).count == 0
+        extra = crud.get_review_more(session=session, video_id=video_id)
+        assert [i.start for i in extra.data] == [21.5, 46.5]

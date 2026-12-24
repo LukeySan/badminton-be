@@ -29,7 +29,7 @@ from collections.abc import Callable
 from datetime import timedelta
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, NamedTuple, TypedDict
+from typing import Any, NamedTuple, NotRequired, TypedDict
 
 from sqlalchemy import Engine
 from sqlalchemy.exc import OperationalError
@@ -72,10 +72,12 @@ logger = logging.getLogger("worker")
 
 class Detection(TypedDict):
     """What the pipeline returns (detector.detect_rallies): the detector's version
-    and its rallies, [{start, end, duration, confidence, is_maybe}] in seconds."""
+    and its rallies, [{start, end, duration, confidence, is_maybe}] in seconds, and
+    the candidates it hid (suggestions, same shape; may be missing: older code)."""
 
     detector_version: str
     rallies: list[dict[str, Any]]
+    suggestions: NotRequired[list[dict[str, Any]]]
 
 
 # (video file, corner fractions, work dir, on_progress(0-1), log(line)) -> Detection
@@ -253,9 +255,11 @@ def run_pipeline(
     return result
 
 
-def parse_detection(result: object) -> tuple[str, list[crud.DetectedRally]]:
-    """The pipeline's result -> (detector version, rallies), with a clear error if
-    it isn't a Detection.
+def parse_detection(
+    result: object,
+) -> tuple[str, list[crud.DetectedRally], list[crud.DetectedRally]]:
+    """The pipeline's result -> (detector version, rallies, suggestions), with a
+    clear error if it isn't a Detection.
 
     Why the check: the worker imports `pipeline` once, but the code on disk can
     change under a running worker (branch switch, pull). That happened: an old loop
@@ -271,16 +275,17 @@ def parse_detection(result: object) -> tuple[str, list[crud.DetectedRally]]:
             f"pipeline returned {type(result).__name__}, expected "
             "{detector_version, rallies}: restart the worker after code changes"
         )
-    rallies = [
-        crud.DetectedRally(
+    def detected(r: dict[str, Any]) -> crud.DetectedRally:
+        return crud.DetectedRally(
             float(r["start"]),
             float(r["end"]),
             None if r.get("confidence") is None else float(r["confidence"]),
             bool(r.get("is_maybe", False)),
         )
-        for r in result["rallies"]
-    ]
-    return result["detector_version"], rallies
+
+    rallies = [detected(r) for r in result["rallies"]]
+    suggestions = [detected(r) for r in result.get("suggestions") or []]
+    return result["detector_version"], rallies, suggestions
 
 
 def record_failure(
@@ -473,7 +478,7 @@ def process_one(
         )
         heartbeat.stop()
         # Checked before publishing, so a bad result keeps the old files
-        version, rallies = parse_detection(result)
+        version, rallies, suggestions = parse_detection(result)
         publish_outputs(work_dir, video_id)
         with Session(engine) as session:
             saved = crud.finish_video(
@@ -483,6 +488,7 @@ def process_one(
                 rallies=rallies,
                 detector_version=version,
                 source="rules" if version == "v1" else "model",
+                suggestions=suggestions,
             )
     except JobLost:
         heartbeat.stop()

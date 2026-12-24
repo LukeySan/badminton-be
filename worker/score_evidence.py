@@ -17,7 +17,8 @@ same settings and the same arithmetic, so the same inputs give the same evidence
   gap        score_detected.gap_setups: serve set-ups inside the gap before the rally
              (each real rally starts from one; a gap hiding a missed point holds an
              extra one), scanned every 0.5 s from 1.5 s after the previous rally to
-             2.5 s before this one
+             2.5 s before this one; gap_setup_times: when each one ended (about when
+             the serve came), for the app's "possibly missed rally" suggestions
   landing    rally_score.find_landing / hitter_cue / guess: P(near side won) from where
              the shuttle came down (weak: 54 % in research; the decoder shrinks it)
 """
@@ -32,7 +33,8 @@ import pandas as pd
 from court_geometry import LENGTH, LINE_SETS, NET_HEIGHT, NET_Y, SHORT_SERVICE, WIDTH, Court, line_distances
 from rally_detect import court_zone, in_zone
 
-VERSION = "serve-pose-1"     # recorded with the evidence; bump when the evidence changes
+VERSION = "serve-pose-2"     # recorded with the evidence; bump when the evidence changes
+# serve-pose-2: + gap_setup_times (the numbers are serve-pose-1's)
 
 # serve_side.py / score_detected.py (the settings experiment 10 reports)
 POSE_WINDOW = (-0.8, -0.1)    # s around the start: players set, shuttle not yet hit
@@ -105,15 +107,23 @@ def serve_set(pc: dict[str, dict[str, float]], move: float = SETUP_MOVE) -> bool
 
 def gap_setups(poses: pd.DataFrame, fps: float, t0: float, t1: float) -> int:
     """Runs of >= GAP_MIN_RUN scan points with the players set for a serve, in [t0, t1)."""
-    flags = [serve_set(pose_cue(poses, fps, t)) for t in np.arange(t0, t1, GAP_STEP)]
-    eps, run = 0, 0
-    for f in flags + [False]:
+    return len(gap_setup_times(poses, fps, t0, t1))
+
+
+def gap_setup_times(poses: pd.DataFrame, fps: float, t0: float, t1: float) -> list[float]:
+    """gap_setups' runs, as the time each one ends: the last scan point with the
+    players set (they stop standing still when the serve comes)."""
+    times = list(np.arange(t0, t1, GAP_STEP))
+    flags = [serve_set(pose_cue(poses, fps, t)) for t in times]
+    out, run = [], 0
+    for k, f in enumerate(flags + [False]):
         if f:
             run += 1
         else:
-            eps += run >= GAP_MIN_RUN
+            if run >= GAP_MIN_RUN:
+                out.append(round(float(times[k - 1]), 2))
             run = 0
-    return eps
+    return out
 
 
 def serve_evidence(poses: pd.DataFrame, fps: float, start: float, prev_end: float | None) -> dict[str, Any]:
@@ -122,12 +132,14 @@ def serve_evidence(poses: pd.DataFrame, fps: float, start: float, prev_end: floa
     pc = pose_cue(poses, fps, start)
     guess = pose_guess(pc)
     near = pc.get("near")
+    times = None if prev_end is None else gap_setup_times(
+        poses, fps, prev_end + GAP_AFTER_END, start - GAP_BEFORE_START)
     return {
         "p_near_serves": None if guess is None else guess[0],
         "p_far_court_right": None if guess is None else guess[1],
         "setup_windows": sum(serve_set(pose_cue(poses, fps, start + o)) for o in SETUP_OFFSETS),
-        "gap_setups": None if prev_end is None else
-        gap_setups(poses, fps, prev_end + GAP_AFTER_END, start - GAP_BEFORE_START),
+        "gap_setups": None if times is None else len(times),
+        "gap_setup_times": times,
         "near_front": None if near is None else {k: None if math.isnan(v) else round(v, 3)
                                                  for k, v in near.items()},
     }
