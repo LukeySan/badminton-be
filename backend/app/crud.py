@@ -1,3 +1,4 @@
+import json
 import uuid
 from collections.abc import Sequence
 from datetime import datetime, timedelta
@@ -7,6 +8,7 @@ from sqlalchemy import and_, extract, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlmodel import Session, col, delete, func, select
 
+from app import review
 from app.core.config import settings
 from app.core.security import get_password_hash, verify_password
 from app.models import (
@@ -28,9 +30,15 @@ from app.models import (
     RallyChange,
     RallyEvidence,
     RallyPublic,
+    RallySuggestion,
     Reel,
     ReelEdit,
     ReelPublic,
+    ReviewAnswerIn,
+    ReviewChanges,
+    ReviewMark,
+    ReviewMore,
+    ReviewQueue,
     ScoreAnswer,
     ScoreAnswerIn,
     ScoreGap,
@@ -460,10 +468,13 @@ def finish_video(
     rallies: Sequence[DetectedRally],
     detector_version: str | None = None,
     source: str = "rules",
+    suggestions: Sequence[DetectedRally] = (),
 ) -> bool:
     """Replace the video's rallies and mark it done, in one transaction, so the app
     never sees "done" with old or half-written rallies. False = no longer ours.
-    detector_version is recorded on the video (which detector made these rallies)."""
+    detector_version is recorded on the video (which detector made these rallies).
+    suggestions: candidates the detector hid (v1.1: classifier < 0.2), stored as
+    "missed rally" suggestions for the review queue."""
     result = session.exec(
         update(Video)
         .where(*_claimed(video_id, claim_id))
@@ -490,6 +501,15 @@ def finish_video(
         for r in rallies
     ]  # fmt: skip
     session.add_all(new_rallies)
+    replace_detector_suggestions(session=session, video_id=video_id, found=suggestions)
+    # Ignored review items and deleted rallies were about the old rallies: start
+    # afresh (the user's own scoring answers stay: they're anchored by time)
+    session.exec(delete(ReviewMark).where(col(ReviewMark.video_id) == video_id))
+    session.exec(
+        delete(ScoreGap).where(
+            col(ScoreGap.video_id) == video_id, col(ScoreGap.source) == "deleted"
+        )
+    )
     # Reels aren't touched: their segments are times. Labels of the old rallies now
     # read as null (ReelEdit.with_known_rallies).
     session.flush()
@@ -715,9 +735,11 @@ def soft_delete_reel(*, session: Session, reel_id: uuid.UUID) -> bool:
 
 
 class CorrectionRefused(Exception):
-    def __init__(self, status_code: int, detail: str) -> None:
+    def __init__(
+        self, status_code: int, detail: str, code: ErrorCode | None = None
+    ) -> None:
         super().__init__(detail)
-        self.status_code, self.detail = status_code, detail
+        self.status_code, self.detail, self.code = status_code, detail, code
 
 
 def numbered_rallies(*, session: Session, video_id: uuid.UUID) -> list[RallyPublic]:
@@ -741,7 +763,9 @@ def numbered_rallies(*, session: Session, video_id: uuid.UUID) -> list[RallyPubl
 
 
 class _Correction:
-    """One correction in progress (see the functions below)."""
+    """One correction in progress (see the functions below); also a review answer
+    or ignore (one transaction, video locked). Takes the review queue + score before
+    the change, so finish() can say what the change moved (review_changes)."""
 
     def __init__(self, session: Session, video_id: uuid.UUID, user_id: uuid.UUID):
         self.session, self.video_id, self.user_id = session, video_id, user_id
@@ -766,10 +790,16 @@ class _Correction:
                 .order_by(col(Rally.start), col(Rally.id))
             ).all()
         )
+        self.before = review_snapshot(session=session, video=video)
+        self.after = self.before
+        self.answered: str | None = None  # the review item being answered
+        self.changes: ReviewChanges | None = None
 
-    def refuse(self, status_code: int, detail: str) -> CorrectionRefused:
+    def refuse(
+        self, status_code: int, detail: str, code: ErrorCode | None = None
+    ) -> CorrectionRefused:
         self.session.rollback()
-        return CorrectionRefused(status_code, detail)
+        return CorrectionRefused(status_code, detail, code)
 
     def number(self, rally: Rally) -> int:
         return self.rallies.index(rally) + 1
@@ -825,6 +855,8 @@ class _Correction:
     ) -> RallyChange:
         # A rally fix can move the score: re-decode in the same transaction
         redecode_score(session=self.session, video=self.video)
+        self.after = review_snapshot(session=self.session, video=self.video)
+        self.changes = review.changes(self.before, self.after, self.answered)
         self.session.commit()
         rallies = numbered_rallies(session=self.session, video_id=self.video_id)
         by_id = {r.id: r for r in rallies}
@@ -833,6 +865,7 @@ class _Correction:
             updated=[by_id[r.id] for r in updated if r.id in by_id],
             deleted=list(deleted),
             rallies=rallies,
+            review_changes=self.changes,
         )
 
 
@@ -849,12 +882,17 @@ def add_rally(
     end: float,
 ) -> RallyChange:
     c = _Correction(session, video_id, user_id)
-    c.check_times(start, end)
-    rally = Rally(video_id=video_id, start=start, end=end, source="user")
-    session.add(rally)
-    session.flush()
-    c.log("add", None, rally, (None, None))
+    rally = _add(c, start, end)
     return c.finish(added=[rally])  # no reel points at a new rally
+
+
+def _add(c: _Correction, start: float, end: float) -> Rally:
+    c.check_times(start, end)
+    rally = Rally(video_id=c.video_id, start=start, end=end, source="user")
+    c.session.add(rally)
+    c.session.flush()
+    c.log("add", None, rally, (None, None))
+    return rally
 
 
 def edit_rally(
@@ -887,10 +925,14 @@ def confirm_rally(
     rally = c.get(rally_id)
     if not rally.is_maybe:
         return c.finish()
-    rally.is_maybe = False
-    session.add(rally)
-    c.log("confirm", rally, rally, _detected(rally))
+    _confirm(c, rally)
     return c.finish(updated=[rally])
+
+
+def _confirm(c: _Correction, rally: Rally) -> None:
+    rally.is_maybe = False
+    c.session.add(rally)
+    c.log("confirm", rally, rally, _detected(rally))
 
 
 def unconfirm_rally(
@@ -913,6 +955,13 @@ def delete_rally(
 ) -> RallyChange:
     c = _Correction(session, video_id, user_id)
     rally = c.get(rally_id)
+    _delete(c, rally)
+    return c.finish(deleted=[rally_id])
+
+
+def _delete(c: _Correction, rally: Rally) -> None:
+    assert rally.id is not None
+    rally_id = rally.id
     c.log("delete", rally, None, _detected(rally))
     # The match's first/last rally moves to its neighbour inside the match
     video, k = c.video, c.rallies.index(rally)
@@ -925,8 +974,14 @@ def delete_rally(
     if last == rally_id:
         prev = c.rallies[k - 1].id if k > 0 and first != rally_id else None
         move_match_bounds(video, rally_id, prev)
-    session.delete(rally)
-    return c.finish(deleted=[rally_id])
+    # For the score: no point here (the user says it wasn't a rally), unless the
+    # serves clearly disagree (then a "missed point?" question; score.compute)
+    c.session.add(
+        ScoreGap(video_id=c.video_id, t=(rally.start + rally.end) / 2,
+                 gap_start=rally.start, gap_end=rally.end, missed_point=False,
+                 source="deleted")
+    )  # fmt: skip
+    c.session.delete(rally)
 
 
 def split_rally(
@@ -1410,11 +1465,13 @@ def ensure_evidence_job(*, session: Session, video_id: uuid.UUID) -> None:
 def redecode_score(*, session: Session, video: Video) -> None:
     """Bring the video's score up to date: score_status, the stored ScoreResult, and
     an evidence job if rallies lack evidence. In the caller's transaction (no commit);
-    the caller holds the video row lock."""
-    if not video.track_score or video.match_type != "doubles":
-        video.score_status = "off"
-        session.add(video)
-        session.exec(delete(ScoreResult).where(col(ScoreResult.video_id) == video.id))
+    the caller holds the video row lock.
+
+    Evidence (the pose serve-window pass) runs for EVERY doubles video, scored or
+    not: its gap scan finds serve set-ups, the review queue's "possibly missed"
+    suggestions. Singles / unknown: none (the set-up rule is doubles-only)."""
+    if video.match_type != "doubles":
+        _score_off(session, video)
         return
     rallies = _ordered_rallies(session, video.id)
     rally_ins = [_rally_in(r) for r in rallies]
@@ -1425,6 +1482,9 @@ def redecode_score(*, session: Session, video: Video) -> None:
         and score.needs_evidence(rally_ins, evidence)
     ):
         ensure_evidence_job(session=session, video_id=video.id)
+    if not video.track_score:
+        _score_off(session, video)
+        return
     if not match_bounds_valid(video, rallies):
         video.score_status = "needs_bounds"
         session.add(video)
@@ -1447,7 +1507,10 @@ def redecode_score(*, session: Session, video: Video) -> None:
             evidence=evidence,
             gaps=[
                 score.GapIn(
-                    g.t, g.missed_point, None if g.winner is None else _team(g.winner)
+                    g.t,
+                    g.missed_point,
+                    None if g.winner is None else _team(g.winner),
+                    deleted=g.source == "deleted",
                 )
                 for g in gaps
             ],
@@ -1457,18 +1520,24 @@ def redecode_score(*, session: Session, video: Video) -> None:
             facts=match_facts(video),
         )
     )
-    values = {
-        "data": computed.data(),
-        "questions": [q.model_dump() for q in computed.questions],
-        "updated_at": get_datetime_utc(),
-    }
+    data = computed.data()
+    questions = [q.model_dump() for q in computed.questions]
+    values = {"data": data, "questions": questions, "updated_at": get_datetime_utc()}
     session.exec(
         pg_insert(ScoreResult)
         .values(video_id=video.id, **values)
         .on_conflict_do_update(index_elements=[col(ScoreResult.video_id)], set_=values)
     )
-    video.score_status = "needs_check" if computed.questions else "ready"
+    # Open questions = the review queue's scoring items (ignored ones don't count)
+    items = review.build(_review_input(session, video, (data, questions)))
+    video.score_status = "needs_check" if review.score_questions(items) else "ready"
     session.add(video)
+
+
+def _score_off(session: Session, video: Video) -> None:
+    video.score_status = "off"
+    session.add(video)
+    session.exec(delete(ScoreResult).where(col(ScoreResult.video_id) == video.id))
 
 
 def _switch_setting(value: str) -> SwitchEnds:
@@ -1503,9 +1572,11 @@ def move_match_bounds(video: Video, old_id: int, new_id: int | None) -> None:
 
 def update_video_match(
     *, session: Session, video_id: uuid.UUID, update: VideoUpdate
-) -> Video:
-    """PATCH /videos/{id}. Raises ScoreRefused (422/409) for invalid changes."""
+) -> tuple[Video, ReviewChanges]:
+    """PATCH /videos/{id}, and what it did to the review queue and score. Raises
+    ScoreRefused (422/409) for invalid changes."""
     video = _lock_video(session, video_id)
+    before = review_snapshot(session=session, video=video)
     changes = update.model_dump(exclude_unset=True)
     if update.final_scores is not None:  # whole objects (finished stored too)
         changes["final_scores"] = [
@@ -1564,9 +1635,10 @@ def update_video_match(
         setattr(video, key, value)
     video.updated_at = get_datetime_utc()
     redecode_score(session=session, video=video)
+    moved = review.changes(before, review_snapshot(session=session, video=video))
     session.commit()
     session.refresh(video)
-    return video
+    return video, moved
 
 
 def _score_video(session: Session, video_id: uuid.UUID) -> Video:
@@ -1628,13 +1700,14 @@ def get_score(*, session: Session, video_id: uuid.UUID) -> ScorePublic:
     result = _score_result(session, video)
     data = result.data
     missing = int(data.get("evidence_missing", 0))
+    items = review.build(_review_input(session, video, (data, result.questions)))
     out = ScorePublic.model_validate(
         {
             **data,
             "status": video.score_status,
             "near_name": video.near_name,
             "far_name": video.far_name,
-            "questions": len(result.questions),
+            "questions": len(review.score_questions(items)),
             "evidence": _evidence_status(session, video.id, missing),
             "evidence_missing": missing,
         }
@@ -1644,9 +1717,12 @@ def get_score(*, session: Session, video_id: uuid.UUID) -> ScorePublic:
 
 
 def get_score_questions(*, session: Session, video_id: uuid.UUID) -> ScoreQuestions:
+    """The quick check's questions: the review queue's scoring items, as questions
+    (so ignoring one in the review hides it here too)."""
     video = _score_video(session, video_id)
     result = _score_result(session, video)
-    questions = [ScoreQuestion.model_validate(q) for q in result.questions]
+    items = review.build(_review_input(session, video, (result.data, result.questions)))
+    questions = review.score_questions(items)
     session.commit()
     return ScoreQuestions(data=questions, count=len(questions))
 
@@ -1679,72 +1755,92 @@ def answer_score_questions(
     """Apply the answers, log them as training labels, re-decode once."""
     video = _score_video(session, video_id)
     result = _score_result(session, video)
+    before = review_snapshot(session=session, video=video)
     rallies = _ordered_rallies(session, video_id)
-    position = {r.id: k for k, r in enumerate(rallies)}
     for a in answers:
-        if a.rally_id not in position:
-            session.rollback()
-            raise ScoreRefused(404, f"Rally {a.rally_id} not found")
-        k = position[a.rally_id]
-        rally = rallies[k]
-        log = ScoreAnswer(
-            video_id=video_id, user_id=user_id, kind=a.kind, rally_id=rally.id,
-            rally_start=rally.start, rally_end=rally.end, answer=a.answer,
-            winner=a.winner, decoder=_decoder_view(result, rally.id, f"{a.kind}:{rally.id}"),
-        )  # fmt: skip
-        if a.kind == "final_scores":  # "clear": the facts go
-            log.decoder = {"games_played": video.games_played,
-                           "final_scores": video.final_scores}  # fmt: skip
-            video.games_played, video.final_scores = None, None
-            session.add(video)
-        elif a.kind == "switched_ends":
-            assert a.change is not None  # ScoreAnswerIn checks it
-            video.switched_ends = {**(video.switched_ends or {}),
-                                   a.change: a.answer == "yes"}  # fmt: skip
-            log.decoder = {
-                **_decoder_view(result, None, f"switched_ends:{a.change}"),
-                "change": a.change,
-                "decoded": next(
-                    (c for c in result.data.get("end_changes", [])
-                     if c.get("change") == a.change), None,
-                ),
-            }  # fmt: skip
-            session.add(video)
-        elif a.kind == "real_rally":
-            rally.counts_for_score = a.answer == "real"
-            if a.answer == "not_a_point":
-                rally.score_winner = None
-            session.add(rally)
-        elif a.kind == "last_point":
-            rally.score_winner = a.answer
-            rally.counts_for_score = True
-            session.add(rally)
-        else:  # missed_point: the gap before this rally
-            gap_start = rallies[k - 1].end if k > 0 else 0.0
-            gap_end = rally.start
-            log.gap_start, log.gap_end = gap_start, gap_end
-            session.exec(
-                delete(ScoreGap).where(
-                    col(ScoreGap.video_id) == video_id,
-                    col(ScoreGap.t) >= gap_start,
-                    col(ScoreGap.t) < gap_end,
-                )
-            )
-            session.add(
-                ScoreGap(
-                    video_id=video_id,
-                    t=(gap_start + gap_end) / 2,
-                    gap_start=gap_start,
-                    gap_end=gap_end,
-                    missed_point=a.answer == "yes",
-                    winner=a.winner,
-                )
-            )
-        session.add(log)
+        _apply_score_answer(session, video, result, rallies, a, user_id)
     session.flush()
     redecode_score(session=session, video=video)
+    moved = review.changes(before, review_snapshot(session=session, video=video))
     session.commit()
-    return get_score_questions(session=session, video_id=video_id)
+    out = get_score_questions(session=session, video_id=video_id)
+    out.review_changes = moved
+    return out
+
+
+def _apply_score_answer(
+    session: Session,
+    video: Video,
+    result: ScoreResult,
+    rallies: Sequence[Rally],
+    a: ScoreAnswerIn,
+    user_id: uuid.UUID,
+) -> None:
+    """One quick-check answer: change what the decoder reads, and log it (a training
+    label). No re-decode, no commit."""
+    position = {r.id: k for k, r in enumerate(rallies)}
+    if a.rally_id not in position:
+        session.rollback()
+        raise ScoreRefused(404, f"Rally {a.rally_id} not found")
+    k = position[a.rally_id]
+    rally = rallies[k]
+    log = ScoreAnswer(
+        video_id=video.id, user_id=user_id, kind=a.kind, rally_id=rally.id,
+        rally_start=rally.start, rally_end=rally.end, answer=a.answer,
+        winner=a.winner, decoder=_decoder_view(result, rally.id, f"{a.kind}:{rally.id}"),
+    )  # fmt: skip
+    if a.kind == "final_scores":  # "clear": the facts go
+        log.decoder = {"games_played": video.games_played,
+                       "final_scores": video.final_scores}  # fmt: skip
+        video.games_played, video.final_scores = None, None
+        session.add(video)
+    elif a.kind == "switched_ends":
+        assert a.change is not None  # ScoreAnswerIn checks it
+        video.switched_ends = {**(video.switched_ends or {}),
+                               a.change: a.answer == "yes"}  # fmt: skip
+        log.decoder = {
+            **_decoder_view(result, None, f"switched_ends:{a.change}"),
+            "change": a.change,
+            "decoded": next(
+                (c for c in result.data.get("end_changes", [])
+                 if c.get("change") == a.change), None,
+            ),
+        }  # fmt: skip
+        session.add(video)
+    elif a.kind == "real_rally":
+        rally.counts_for_score = a.answer == "real"
+        if a.answer == "not_a_point":
+            rally.score_winner = None
+        session.add(rally)
+    elif a.kind == "last_point":
+        rally.score_winner = a.answer
+        rally.counts_for_score = True
+        session.add(rally)
+    else:  # missed_point: the gap before this rally
+        gap_start, gap_end = _gap_before(rallies, k)
+        log.gap_start, log.gap_end = gap_start, gap_end
+        session.exec(
+            delete(ScoreGap).where(
+                col(ScoreGap.video_id) == video.id,
+                col(ScoreGap.t) >= gap_start,
+                col(ScoreGap.t) < gap_end,
+            )
+        )
+        session.add(
+            ScoreGap(
+                video_id=video.id,
+                t=(gap_start + gap_end) / 2,
+                gap_start=gap_start,
+                gap_end=gap_end,
+                missed_point=a.answer == "yes",
+                winner=a.winner,
+            )
+        )
+    session.add(log)
+
+
+def _gap_before(rallies: Sequence[Rally], k: int) -> tuple[float, float]:
+    return (rallies[k - 1].end if k > 0 else 0.0), rallies[k].start
 
 
 def override_winner(
@@ -1759,6 +1855,7 @@ def override_winner(
     decoder. Everything is re-decoded with it, so the scores after it follow."""
     video = _score_video(session, video_id)
     result = _score_result(session, video)
+    before = review_snapshot(session=session, video=video)
     rallies = _ordered_rallies(session, video_id)
     rally = next((r for r in rallies if r.id == rally_id), None)
     if rally is None:
@@ -1773,21 +1870,35 @@ def override_winner(
             422, f"Rally {ids.index(rally_id) + 1} isn't part of the match "
             f"(rallies {lo + 1}-{hi + 1})",
         )  # fmt: skip
+    _apply_winner(session, video, result, rally, winner, user_id)
+    session.flush()
+    redecode_score(session=session, video=video)
+    moved = review.changes(before, review_snapshot(session=session, video=video))
+    session.commit()
+    out = get_score(session=session, video_id=video_id)
+    out.review_changes = moved
+    return out
+
+
+def _apply_winner(
+    session: Session,
+    video: Video,
+    result: ScoreResult,
+    rally: Rally,
+    winner: Team | None,
+    user_id: uuid.UUID,
+) -> None:
     session.add(
         ScoreAnswer(
-            video_id=video_id, user_id=user_id, kind="winner", rally_id=rally_id,
+            video_id=video.id, user_id=user_id, kind="winner", rally_id=rally.id,
             rally_start=rally.start, rally_end=rally.end, answer=winner or "none",
-            decoder=_decoder_view(result, rally_id, f"winner:{rally_id}"),
+            decoder=_decoder_view(result, rally.id, f"winner:{rally.id}"),
         )
     )  # fmt: skip
     rally.score_winner = winner
     if winner is not None:
         rally.counts_for_score = True
     session.add(rally)
-    session.flush()
-    redecode_score(session=session, video=video)
-    session.commit()
-    return get_score(session=session, video_id=video_id)
 
 
 def scoreboard_steps(*, session: Session, video_id: uuid.UUID) -> scoreboard.Steps:
@@ -1852,7 +1963,7 @@ def heartbeat_evidence_job(
 
 EVIDENCE_FIELDS = (
     "start", "end", "prev_end", "p_near_serves", "p_far_court_right", "setup_windows",
-    "gap_setups", "q_near_landing", "landing", "near_front",
+    "gap_setups", "gap_setup_times", "q_near_landing", "landing", "near_front",
 )  # fmt: skip
 
 
@@ -1898,6 +2009,13 @@ def finish_evidence_job(
                 index_elements=[col(RallyEvidence.rally_id)], set_=row
             )
         )
+        if video.match_type == "doubles":  # set-ups mean nothing yet in singles
+            add_serve_setup_suggestions(
+                session=session,
+                video_id=video_id,
+                times=values.get("gap_setup_times") or [],
+                before=float(values["start"]),
+            )
     redecode_score(session=session, video=video)
     session.commit()
     return True
@@ -1927,3 +2045,351 @@ def requeue_stale_evidence_jobs(
         session, EvidenceJob, stale_after, max_attempts,
         EvidenceFailureReason.KEPT_STOPPING,
     )  # fmt: skip
+
+
+# --- Review queue ---------------------------------------------------------------
+# One list of everything the app wasn't sure about (app/review.py builds it). Answers
+# go through the paths above (rally corrections, score answers, flipped points), in a
+# _Correction: one transaction, video locked, the queue + score taken before and
+# after, so the response says what moved.
+
+SCORED_STATUSES = ("needs_check", "ready")
+DETECTOR_SUGGESTION_REASON = "Shuttle in play, but we weren't sure"
+SERVE_SETUP_REASON = "Players set up for a serve here"
+SAME_CANDIDATE = 1.0  # s: a new detector candidate within this of an answered one
+SAME_SETUP = 2.0  # s: a serve set-up within this of any suggestion is that one
+
+
+def _is_scored(video: Video) -> bool:
+    return (
+        video.match_type == "doubles"
+        and video.track_score
+        and video.score_status in SCORED_STATUSES
+    )
+
+
+def _stored_score(
+    session: Session, video: Video
+) -> tuple[dict[str, Any], list[dict[str, Any]]] | None:
+    """The stored decode, read fresh (a column select: an ORM ScoreResult loaded
+    earlier in this session would be stale after redecode_score's upsert)."""
+    if not _is_scored(video):
+        return None
+    row = session.exec(
+        select(ScoreResult.data, ScoreResult.questions).where(
+            col(ScoreResult.video_id) == video.id
+        )
+    ).first()
+    if row is None:
+        return None
+    data: dict[str, Any] = dict(row[0])
+    questions: list[dict[str, Any]] = list(row[1])
+    return data, questions
+
+
+def _review_input(
+    session: Session,
+    video: Video,
+    stored: tuple[dict[str, Any], list[dict[str, Any]]] | None,
+) -> review.ReviewIn:
+    rallies = _ordered_rallies(session, video.id)
+    suggestions = session.exec(
+        select(RallySuggestion)
+        .where(
+            col(RallySuggestion.video_id) == video.id,
+            col(RallySuggestion.status) == "open",
+        )
+        .order_by(col(RallySuggestion.start), col(RallySuggestion.id))
+    ).all()
+    marks = session.exec(
+        select(ReviewMark.item_id, ReviewMark.fingerprint).where(
+            col(ReviewMark.video_id) == video.id
+        )
+    ).all()
+    view = None
+    if stored is not None and video.match_type == "doubles" and video.track_score:
+        data, questions = stored
+        view = review.ScoreView(
+            rallies=data.get("rallies", []),
+            games=data.get("games", []),
+            questions=[ScoreQuestion.model_validate(q) for q in questions],
+            near_name=video.near_name,
+            far_name=video.far_name,
+            facts_key=json.dumps([video.games_played, video.final_scores]),
+        )
+    return review.ReviewIn(
+        rallies=[
+            review.RallyRow(r.id, n, r.start, r.end, r.is_maybe, r.confidence)
+            for n, r in enumerate(rallies, 1)
+            if r.id is not None
+        ],
+        suggestions=[
+            review.SuggestionRow(s.id, s.source, s.start, s.end, s.reason, s.confidence)
+            for s in suggestions
+            if s.id is not None
+        ],
+        duration=video.duration,
+        score=view,
+        doubles=video.match_type == "doubles",
+        ignored=frozenset((m[0], m[1]) for m in marks),
+    )
+
+
+def review_snapshot(*, session: Session, video: Video) -> review.Snapshot:
+    """The review queue and the score as they are now (in this transaction)."""
+    inp = _review_input(session, video, _stored_score(session, video))
+    items, more = review.build_all(inp)
+    return review.Snapshot(
+        items=items,
+        more=more,
+        score_rallies=None if inp.score is None else inp.score.rallies,
+        games=None if inp.score is None else inp.score.games,
+        numbers={r.id: r.number for r in inp.rallies},
+    )
+
+
+def replace_detector_suggestions(
+    *, session: Session, video_id: uuid.UUID, found: Sequence[DetectedRally]
+) -> None:
+    """After (re-)analysis: open suggestions go (they were about the old run), the
+    detector's hidden candidates come in, except ones the user already answered
+    (both ends within SAME_CANDIDATE of an answered suggestion). Answered ones stay:
+    they're training labels. No commit."""
+    session.exec(
+        delete(RallySuggestion).where(
+            col(RallySuggestion.video_id) == video_id,
+            col(RallySuggestion.status) == "open",
+        )
+    )
+    answered = session.exec(
+        select(RallySuggestion).where(col(RallySuggestion.video_id) == video_id)
+    ).all()
+    for c in found:
+        if any(
+            abs(a.start - c.start) <= SAME_CANDIDATE
+            and abs(a.end - c.end) <= SAME_CANDIDATE
+            for a in answered
+        ):
+            continue
+        session.add(
+            RallySuggestion(
+                video_id=video_id, source="detector", start=c.start, end=c.end,
+                reason=DETECTOR_SUGGESTION_REASON, confidence=c.confidence,
+            )
+        )  # fmt: skip
+
+
+def add_serve_setup_suggestions(
+    *, session: Session, video_id: uuid.UUID, times: Sequence[float], before: float
+) -> None:
+    """Players set up for a serve at these times in the gap before a rally starting
+    at `before`: a suggestion each, unless one (any status: answered ones are
+    remembered) is already within SAME_SETUP. Each suggests a rally from the set-up's
+    end, SERVE_SETUP_LENGTH long or up to the next rally. No commit."""
+    existing = list(
+        session.exec(
+            select(RallySuggestion.start).where(
+                col(RallySuggestion.video_id) == video_id
+            )
+        ).all()
+    )
+    for t in sorted(float(x) for x in times):
+        if any(abs(t - other) <= SAME_SETUP for other in existing):
+            continue
+        end = min(t + review.SERVE_SETUP_LENGTH, before)
+        if end - t < MIN_RALLY_SECONDS:
+            continue
+        session.add(
+            RallySuggestion(video_id=video_id, source="serve_setup", start=round(t, 2),
+                            end=round(end, 2), reason=SERVE_SETUP_REASON)
+        )  # fmt: skip
+        existing.append(t)
+
+
+def _check_reviewable(session: Session, video: Video) -> None:
+    if video.status in ACTIVE_STATUSES:
+        session.rollback()
+        raise CorrectionRefused(
+            409, f"The video is {video.status}; its rallies will change"
+        )
+
+
+def get_review(*, session: Session, video_id: uuid.UUID) -> ReviewQueue:
+    video = session.exec(
+        select(Video).where(col(Video.id) == video_id).with_for_update()
+    ).first()
+    if video is None:
+        session.rollback()
+        raise CorrectionRefused(404, "Video not found")
+    _check_reviewable(session, video)
+    if _is_scored(video):
+        _score_result(session, video)  # decoded before the decoder had everything
+    snap = review_snapshot(session=session, video=video)
+    session.commit()
+    return _public_queue(snap)
+
+
+def get_review_more(*, session: Session, video_id: uuid.UUID) -> ReviewMore:
+    """The possibly missed rallies left out of the queue, strongest evidence first."""
+    video = session.get(Video, video_id)
+    if video is None:
+        raise CorrectionRefused(404, "Video not found")
+    _check_reviewable(session, video)
+    more = review_snapshot(session=session, video=video).more
+    session.rollback()  # read only
+    return ReviewMore(data=[i.public for i in more], count=len(more))
+
+
+def _public_queue(
+    snap: review.Snapshot, changes: ReviewChanges | None = None
+) -> ReviewQueue:
+    items = [i.public for i in snap.items]
+    return ReviewQueue(
+        data=items, count=len(items), more_count=len(snap.more), changes=changes
+    )
+
+
+def _queue(c: _Correction) -> ReviewQueue:
+    return _public_queue(c.after, c.changes)
+
+
+def answer_review_item(
+    *,
+    session: Session,
+    video_id: uuid.UUID,
+    user_id: uuid.UUID,
+    item_id: str,
+    answer: ReviewAnswerIn,
+) -> ReviewQueue:
+    """Apply one answer through the existing paths (each logs its training label),
+    re-decode, and return the queue with what changed."""
+    c = _Correction(session, video_id, user_id)
+    item = next(
+        (i for i in [*c.before.items, *c.before.more] if i.public.id == item_id), None
+    )
+    if item is None:
+        raise c.refuse(
+            404, "No such review item now (answered, or the rallies changed)",
+            ErrorCode.REVIEW_ITEM_MISSING,
+        )  # fmt: skip
+    allowed = [o.value for o in item.public.options]
+    if answer.answer not in allowed:
+        raise c.refuse(422, f"Answers for this item: {', '.join(allowed)}")
+    c.answered = item_id
+    public, q = item.public, item.question
+    scored = c.before.score_rallies is not None
+    result = session.get(ScoreResult, video_id) if scored else None
+    added: list[Rally] = []
+    updated: list[Rally] = []
+    deleted: list[int] = []
+
+    def score_answer(kind: str, value: str, rally_id: int, **extra: Any) -> None:
+        assert result is not None
+        a = ScoreAnswerIn.model_validate(
+            {"kind": kind, "rally_id": rally_id, "answer": value, **extra}
+        )
+        _apply_score_answer(session, c.video, result, c.rallies, a, user_id)
+
+    match public.kind:
+        case "maybe_rally":
+            assert public.rally_id is not None
+            rally = c.get(public.rally_id)
+            if answer.answer == "not_a_rally":
+                if q is not None:  # the score's label too (the rally goes anyway)
+                    score_answer("real_rally", "not_a_point", public.rally_id)
+                _delete(c, rally)
+                deleted.append(public.rally_id)
+            else:
+                if rally.is_maybe:
+                    _confirm(c, rally)
+                    updated.append(rally)
+                if q is not None:
+                    score_answer("real_rally", answer.answer, public.rally_id)
+        case "missed_rally":
+            _answer_missed(c, public, q, answer, added, score_answer)
+        case "winner":
+            assert public.rally_id is not None and result is not None
+            winner = _team(answer.answer)
+            _apply_winner(session, c.video, result, c.get(public.rally_id), winner,
+                          user_id)  # fmt: skip
+        case "end_switch":
+            assert q is not None
+            score_answer("switched_ends", answer.answer, q.rally_id, change=q.change)
+        case "last_point" | "final_scores":
+            assert q is not None
+            score_answer(q.kind, answer.answer, q.rally_id)
+    session.flush()
+    c.finish(added=added, updated=updated, deleted=deleted)
+    return _queue(c)
+
+
+def _answer_missed(
+    c: _Correction,
+    public: Any,
+    q: ScoreQuestion | None,
+    answer: ReviewAnswerIn,
+    added: list[Rally],
+    score_answer: Any,
+) -> None:
+    """add: a rally with the user's marked times (through the add-rally fix);
+    point: a score-only point in the gap; no: not a rally (the suggestion's label,
+    and for the score: no point in this gap)."""
+    suggestion = (
+        c.session.get(RallySuggestion, public.suggestion_id)
+        if public.suggestion_id is not None
+        else None
+    )
+    status = {"add": "added", "point": "point", "no": "dismissed"}[answer.answer]
+    if answer.answer == "add":
+        assert answer.start is not None and answer.end is not None
+        rally = _add(c, answer.start, answer.end)
+        added.append(rally)
+        if q is not None:  # the score's label; the new rally covers the gap's point
+            k = next(i for i, r in enumerate(c.rallies) if r.id == q.rally_id)
+            gap = _gap_before(c.rallies, k)
+            c.session.add(ScoreAnswer(
+                video_id=c.video_id, user_id=c.user_id, kind="missed_point",
+                rally_id=q.rally_id, gap_start=gap[0], gap_end=gap[1], answer="yes",
+                decoder={"question": {"id": q.id, "probability": q.probability,
+                                      "reason": q.reason},
+                         "added_rally": [answer.start, answer.end]},
+            ))  # fmt: skip
+        if suggestion is not None:
+            suggestion.rally_id = rally.id
+            suggestion.marked_start, suggestion.marked_end = answer.start, answer.end
+    elif q is not None:  # point / no: the gap's answer for the score
+        extra = {"winner": answer.winner} if answer.winner else {}
+        score_answer("missed_point", "yes" if answer.answer == "point" else "no",
+                     q.rally_id, **extra)  # fmt: skip
+    if suggestion is not None:
+        suggestion.status = status
+        suggestion.user_id = c.user_id
+        suggestion.answered_at = get_datetime_utc()
+        c.session.add(suggestion)
+
+
+def ignore_review_items(
+    *,
+    session: Session,
+    video_id: uuid.UUID,
+    user_id: uuid.UUID,
+    item_ids: Sequence[str],
+) -> ReviewQueue:
+    """Hide these items (e.g. a change notice's) while their evidence stays the same.
+    Ids not in the queue now are skipped (answered or gone meanwhile)."""
+    c = _Correction(session, video_id, user_id)
+    wanted = set(item_ids)
+    for item in [*c.before.items, *c.before.more]:
+        if item.public.id in wanted:
+            session.exec(
+                pg_insert(ReviewMark)
+                .values(video_id=video_id, item_id=item.public.id,
+                        fingerprint=item.fingerprint, user_id=user_id,
+                        created_at=get_datetime_utc())
+                .on_conflict_do_nothing(
+                    index_elements=[col(ReviewMark.video_id), col(ReviewMark.item_id),
+                                    col(ReviewMark.fingerprint)]
+                )
+            )  # fmt: skip
+    c.finish()
+    return _public_queue(c.after)

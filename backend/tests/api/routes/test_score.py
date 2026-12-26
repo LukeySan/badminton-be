@@ -286,7 +286,12 @@ def test_score_and_the_last_point_question(
         },
     )
     assert r.status_code == 200, r.text
-    assert r.json() == {"data": [], "count": 0}
+    assert (r.json()["data"], r.json()["count"]) == ([], 0)
+    # The decoder had given it to the near team: the answer moved that point
+    assert r.json()["review_changes"]["summary"] == [
+        "Game 1: points changed hands from rally 8 on",
+        "Score now 4-4 (was 5-3)",
+    ]
     score = client.get(score_url(video_id), headers=h).json()
     assert score["status"] == "ready"
     last = score["rallies"][-1]

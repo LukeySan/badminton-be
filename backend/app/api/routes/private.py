@@ -82,6 +82,11 @@ class PrivateAnalysis(BaseModel):
     rallies: list[tuple[float, float] | PrivateRally] = Field(
         description="[start, end] pairs, or objects with confidence / is_maybe"
     )
+    suggestions: list[PrivateRally] = Field(
+        default=[],
+        description="Candidates the detector hid (start, end, confidence): stored as "
+        '"possibly missed" rally suggestions for the review queue',
+    )
     detector_version: str | None = "test-fixture"
     trajectory: PrivateTrajectory | None = None
     thumbnails: bool = Field(
@@ -140,6 +145,9 @@ def set_analysis(id: uuid.UUID, body: PrivateAnalysis, session: SessionDep) -> A
         claim_id=claim_id,
         rallies=rallies,
         detector_version=body.detector_version,
+        suggestions=[
+            crud.DetectedRally(r.start, r.end, r.confidence) for r in body.suggestions
+        ],
     )
     session.refresh(video)
     return crud.get_video_public(session=session, video=video)

@@ -75,10 +75,12 @@ def preload(detector):
 
 
 def detect_rallies(csv_path, video_path, court_path, detector=DEFAULT_DETECTOR, fps=None):
-    """Return {"detector_version", "rallies": [{start, end, duration, confidence, is_maybe}]}
-    with times in seconds, sorted by start. confidence (0-1) is the classifier's
-    probability that the rally is real; None for v1. fps: the video's frame rate
-    (read from video_path when not given).
+    """Return {"detector_version", "rallies": [{start, end, duration, confidence, is_maybe}],
+    "suggestions": [same]} with times in seconds, sorted by start. confidence (0-1) is
+    the classifier's probability that the rally is real; None for v1. suggestions: the
+    candidates v1.1 hid (p < maybe_at), with their rule bounds; the app offers them as
+    "possibly missed" rallies (none for v1). fps: the video's frame rate (read from
+    video_path when not given).
     Raises CourtNotVisible if the shuttle is almost never inside the court."""
     version = DETECTORS[detector]
     if fps is None:
@@ -88,9 +90,10 @@ def detect_rallies(csv_path, video_path, court_path, detector=DEFAULT_DETECTOR, 
     if version == "v1":
         r = _checked_rules(csv_path, court_path, fps, RULE_SETTINGS)
         rallies = [_rally(s / fps, e / fps, None, False) for s, e in r["segments"]]
+        hidden = []
     else:
-        rallies = _detect_v11(csv_path, court_path, fps, load_model(version))
-    return {"detector_version": version, "rallies": rallies}
+        rallies, hidden = _detect_v11(csv_path, court_path, fps, load_model(version))
+    return {"detector_version": version, "rallies": rallies, "suggestions": hidden}
 
 
 def _checked_rules(csv_path, court_path, fps, settings):
@@ -109,7 +112,7 @@ def _detect_v11(csv_path, court_path, fps, model):
     meta = model.meta
     candidates = _checked_rules(csv_path, court_path, fps, meta["candidate_rule_settings"])
     if not candidates["segments"]:
-        return []
+        return [], []
     F = frame_features(csv_path, court_path, fps, meta["hybrid_rule_settings"])
     prob = model.hybrid.predict_proba(F[meta["hybrid_columns"]])[:, 1]
     table, cands = segment_features(F, candidates, prob, fps)
@@ -119,7 +122,11 @@ def _detect_v11(csv_path, court_path, fps, model):
                     meta["refine_seconds"])
     rallies = [_rally(s, e, float(p[i]), bool(p[i] < meta["accept_at"]))
                for i, (s, e) in zip(shown, bounds)]
-    return sorted(rallies, key=lambda r: r["start"])
+    # Hidden candidates keep the rules' bounds (refine is tuned for shown rallies)
+    hidden = [_rally(float(cands[i][0]), float(cands[i][1]), float(p[i]), False)
+              for i in range(len(cands)) if p[i] < meta["maybe_at"]]
+    by_start = lambda r: r["start"]  # noqa: E731
+    return sorted(rallies, key=by_start), sorted(hidden, key=by_start)
 
 
 def _rally(start, end, confidence, is_maybe):
